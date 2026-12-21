@@ -367,6 +367,19 @@ func fakeCLI(scenario string, args []string) int {
 		f.batch("batch-agent", cwd, map[string]any{"tool_name": "Agent", "tool_input": input, "tool_use_id": parent, "tool_response": "Hook result"})
 		f.text("msg_final", "Done.")
 		f.result("Done.")
+	case "parallel_tools":
+		readInput := map[string]any{"file_path": "/tmp/a.go"}
+		grepInput := map[string]any{"pattern": "func"}
+		f.toolUse("toolu_a", "Read", readInput)
+		f.toolUse("toolu_b", "Grep", grepInput)
+		f.toolResult("toolu_a", "package a", false)
+		f.toolResult("toolu_b", "a.go:1:func main()", false)
+		f.batch("batch-parallel", cwd,
+			map[string]any{"tool_name": "Read", "tool_input": readInput, "tool_use_id": "toolu_a", "tool_response": "package a"},
+			map[string]any{"tool_name": "Grep", "tool_input": grepInput, "tool_use_id": "toolu_b", "tool_response": "a.go:1:func main()"},
+		)
+		f.text("msg_final", "Done.")
+		f.result("Done.")
 	case "gate":
 		command := os.Getenv("CLAUDEAGENT_COMMAND")
 		if command == "" {

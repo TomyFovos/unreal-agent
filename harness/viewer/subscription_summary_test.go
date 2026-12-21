@@ -32,6 +32,7 @@ import (
 var subscriptionSummaryVersions = map[int]struct{ types, summaries string }{
 	1: {"41cb7a2101574ea9f4f582b32fdb951e11755e44b13001d8605ff515da382dc6", "91ab8e823efd43dd16912e9ff34c2b4a0763cdcfeaaa3ac34c155e6afebf78d2"},
 	2: {"ace76d4294ec6811018954eb1563c907297b7223b000608a5d9aed5c842bf0b9", "a259d080547209a115f2ca4d55a101c88bccc436a888f3d6daa24afa91fe1638"},
+	3: {"17f6522cebb93fb1309411168df6aaf3a003fb973fa9bfd2ccce56a7c33bbb36", "1c29b9b86276c3221d13863687a388ef5f10417d84c2556aa6f56932ccb6a2fd"},
 }
 
 type footerSubscription struct {

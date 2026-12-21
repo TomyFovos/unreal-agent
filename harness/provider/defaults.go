@@ -2,6 +2,7 @@ package provider
 
 import (
 	"github.com/unreallabsai/unreal-agent/harness/credential"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/fireworks"
@@ -33,6 +34,11 @@ func Defaults(catalog map[string][]Model) []Descriptor {
 		// Unreal approves and records them; it holds no key (U21, U32).
 		{ID: copilotagent.ProviderID, AuthMethods: []credential.Method{credential.OAuth}, Capabilities: []string{"reasoning"}, Models: catalog[copilotagent.ProviderID], LocalProcess: true, ExternalAuth: true, WindowPrompt: copilotagent.WindowPromptLine, CatalogModels: true, ToolCapability: func(c BuildConfig) bool { return c.CopilotAgent.Binary != "" }, New: func(c BuildConfig, _ credential.Material) (Client, error) {
 			return copilotagent.NewClient(c.CopilotAgent)
+		}},
+		// The Antigravity CLI runs its own agent loop on the user's Google login and
+		// records its tool calls; Unreal offers it no other tools.
+		{ID: agyagent.ProviderID, AuthMethods: []credential.Method{credential.OAuth}, Models: catalog[agyagent.ProviderID], LocalProcess: true, ExternalAuth: true, WindowPrompt: agyagent.WindowPromptLine, CatalogModels: true, ToolCapability: func(c BuildConfig) bool { return c.AgyAgent.Binary != "" }, New: func(c BuildConfig, _ credential.Material) (Client, error) {
+			return agyagent.NewClient(c.AgyAgent)
 		}},
 		{ID: "openai", Endpoint: "https://api.openai.com/v1", AuthMethods: []credential.Method{credential.APIKey}, Capabilities: caps, Models: catalog["openai"], CatalogModels: true, New: func(c BuildConfig, m credential.Material) (Client, error) {
 			return openai.NewClient(openai.Config{APIKey: m.Token.Reveal(), BaseURL: c.Selection.Endpoint, MaxAttempts: &c.Selection.MaxAttempts, HTTPClient: c.HTTPClient})

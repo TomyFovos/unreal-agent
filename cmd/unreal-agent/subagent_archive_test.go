@@ -72,7 +72,7 @@ func TestSubagentShowWaitAndHistoryOnArchivedHandle(t *testing.T) {
 	socket := filepath.Join(privateCLIDirectory(t), "archive.sock")
 	serverCtx, stopServer := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	config := withViewer(gateway.Config{Host: h, Policy: permission.Unrestricted()}, dir)
+	config := withViewer(gateway.Config{Host: h, Policy: permission.Unrestricted()}, dir, nil)
 	config.Extension = modelUI{owner: h, next: config.Extension}
 	go func() {
 		done <- gateway.ListenAndServe(serverCtx, socket, config)

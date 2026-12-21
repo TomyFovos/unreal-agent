@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).with_name("mac") / "install.sh"
 MAKEFILE = """\
 build:
 \tmkdir -p "$(BIN_DIR)"
-\tprintf '#!/bin/sh\\necho "built unreal-agent $$*"\\n' > "$(BIN_DIR)/unreal-agent"
+\tprintf '#!/bin/sh\\necho "call: $$0 $$*" >> "$$HOME/.unreal-agent-calls"\\nif [ "$$*" = "agy-hook install --if-present" ] && [ -e "$$HOME/.agy-hook-fails" ]; then\\n    echo "simulated agy-hook install failure" >&2\\n    exit 1\\nfi\\necho "built unreal-agent $$*"\\n' > "$(BIN_DIR)/unreal-agent"
 \tchmod 0755 "$(BIN_DIR)/unreal-agent"
 \tln -sf unreal-agent "$(BIN_DIR)/unreal"
 \tprintf '#!/bin/sh\\nexit 0\\n' > "$(BIN_DIR)/unreal-agent-runner"
@@ -207,6 +207,31 @@ class MacInstallTests(unittest.TestCase):
         self.assertTrue(disabled.exists())
         self.assertNotIn("enabled-marker", disabled.read_text())
         self.assertIn("enabled-marker", enabled.read_text())
+
+    def test_install_runs_agy_hook_install_with_the_installed_version(self):
+        revision = self.commit("agy-hook")
+        rev7 = revision[:7]
+        result = self.install(revision, local_bin=True)
+        self.assertNotIn("warning", result.stderr)
+        calls = (self.home / ".unreal-agent-calls").read_text().splitlines()
+        self.assertEqual(calls, ["call: %s agy-hook install --if-present" % (self.opt / rev7 / "unreal-agent")])
+
+    def test_failing_agy_hook_install_warns_and_install_still_succeeds(self):
+        first = self.commit("hook-first")
+        second = self.commit("hook-second")
+        self.install(first, local_bin=True)
+        wrapper_before = self.wrapper.read_bytes()
+        (self.home / ".agy-hook-fails").write_text("fail\n")
+        result = self.install(second, local_bin=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("warning:", result.stderr)
+        self.assertIn("agy-hook install failed", result.stderr)
+        self.assertIn(second[:7] + " is now current", result.stdout)
+        self.assertEqual(os.readlink(self.current), second[:7])
+        self.assertEqual(self.wrapper.read_bytes(), wrapper_before)
+        self.assertEqual(stat.S_IMODE(self.wrapper.stat().st_mode), 0o755)
+        self.assertEqual(list(path.name for path in self.tmpdir.iterdir()), [])
+        self.assertFalse((self.home / ".zshrc").exists())
 
     def test_foreign_wrapper_is_refused_without_changes(self):
         self.local_bin.mkdir(parents=True)

@@ -19,6 +19,8 @@
 - **Claude を使う場合:** 公式の Claude Code CLI をインストールし、Bash で `claude` を起動して `/login` を実行します（Claude サブスクリプションでログイン）。
 - **Codex を使う場合:** 公式の Codex CLI をインストールし、Bash で `codex login` を実行します（ChatGPT サブスクリプションでログイン）。
 - **GitHub Copilot**　同じ環境に公式 CLI を導入し、`copilot login` を実行します。導入後に `/model` で接続先を選びます。
+- **Antigravity**　同じ環境で公式 CLI の `agy` を起動し、Google アカウントでログインしてください。`agy models` にモデルが表示されたら、Unreal の `/model` で明示的に選びます。Kit の導入時にこの CLI を起動することはありません。
+  同じターンの途中で追加の指示を届けるには、`unreal-agent agy-hook install` を実行します。macOS のインストーラーは CLI を検出した場合だけ設定を試み、同名の別のフックは維持します。登録したフックは `unreal-agent agy-hook uninstall` で解除できます。
 - **Docker Sandbox のホスト管理 Codex OAuth を使う場合:** ホスト側で OAuth ログインを準備します。詳しくは [プロバイダ設定 — Docker Sandboxes Codex OAuth](providers.md#docker-sandboxes-codex-oauth) を参照してください。
 
 > **補足:** Unreal 内の `/login` から各社の公式 CLI を起動してログインできます。[ログインと互換サービスの追加](connections.md)も参照してください。ログイン前でもインストールは成功（終了コード `0`）します。後からログインしたら `/model refresh` を実行し、接続を選びます。インストールのやり直しは不要です。明示的に無効化したサブスク接続は、Codex は `bash development.sh --configure-providers --codex-auto`、Claude は `bash development.sh --configure-providers` で再び有効にします。
@@ -107,7 +109,7 @@ unreal --where NAME     # Session NAME があるフォルダを表示する
 
 （`unreal-agent folders ...` がラッパー無しの同じサブコマンドです。）
 
-フォルダは、カレントディレクトリを含む Git worktree のルート（Git の外ならそのディレクトリ）で、シンボリックリンクは解決されます。フォルダごとに1つの Host が動き、設定 `~/.config/unreal-agent/folders/<ID>/runtime.json` と状態 `~/.local/state/unreal-agent/folders/<ID>/` を持ちます（`<ID>` は `r-` + フォルダパスの SHA-256 の先頭16桁の16進）。既定フォルダ（`~/.config/unreal-agent/runtime.json` の `Runtime.Workspace`）はそのファイルと `~/.local/state/unreal-agent` をそのまま使い、追加フラグ無しで起動します。Claude のログイン、OpenCode Go の API キー、子の役割の初期値は全フォルダで共有されます。各 Session では独自の選択が保存されます。Claude のサンドボックスはその Host の socket だけを許可するので、サブエージェント CLI も動きます。
+フォルダは、カレントディレクトリを含む Git worktree のルート（Git の外ならそのディレクトリ）で、シンボリックリンクは解決されます。フォルダごとに1つの Host が動き、設定 `~/.config/unreal-agent/folders/<ID>/runtime.json` と状態 `~/.local/state/unreal-agent/folders/<ID>/` を持ちます（`<ID>` は `r-` + フォルダパスの SHA-256 の先頭16桁の16進）。既定フォルダ（`~/.config/unreal-agent/runtime.json` の `Runtime.Workspace`）はそのファイルと `~/.local/state/unreal-agent` をそのまま使い、追加フラグ無しで起動します。Claude のログイン、OpenCode Go の API キー、子の役割の初期値、最新のライブ利用枠（`subscription-usage.json`）は全フォルダで共有されます。各 Session では独自の選択が保存されます。Claude のサンドボックスはその Host の socket だけを許可するので、サブエージェント CLI も動きます。
 
 以前のリビジョンに戻すには `make mac-install REV=<older commit>` を実行します。
 
@@ -192,7 +194,7 @@ Sandbox が UTC の場合は、手順 2 の `development.sh` に `--time-zone As
 保存先は TUI の `/login` と同じ `~/.local/state/unreal-agent/credentials` です。
 `XDG_STATE_HOME` が設定されていれば `$XDG_STATE_HOME/unreal-agent/credentials` を使います。
 共通ランチャーはこの親ディレクトリを `--shared-state-directory` で渡し、同じ環境の全ワークスペース・instance で
-キーと `subagent-model.json` のロール初期値を共有し、モデル選択は Session ごとに保存します。Mac のランチャーも同じ保存先です。
+キー、`subagent-model.json` のロール初期値、最新のライブ利用枠（`subscription-usage.json`）を共有し、モデル選択は Session ごとに保存します。Mac のランチャーも同じ保存先です。
 旧リポジトリ別モデル設定は共有ファイルがないときに起動時に移行し、元ファイルを残します。
 共有済みの選択は上書きしません。Session・ログの保存先は従来どおりです。[詳細](opencode-go.md#roles)。
 

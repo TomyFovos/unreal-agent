@@ -34,6 +34,7 @@ import (
 // increment summaryVersion and add its row; keep the earlier rows. Replace
 // the current row only when this test's fixture itself changed.
 var summaryVersions = map[int]struct{ types, summaries string }{
+	7: {"48c6da63f9804bdf8b73ac7a8c5c2968837a298e8fd395735ac57579a26e6f4b", "7f2d07cd11a5f197957664eb2fcc6e0c96520db897f15a84bee58ef22e50f06f"},
 	6: {"8642f5e7cbbf9484080f54912ce296e712db28066fb3c5447f5331b6dd43ea3d", "3e679bb694f321e05f86e8929c2533ca8cbeda6e02d43c8ee023109d68553059"},
 	5: {"274ac80d425d0214f8d97744afe0d3aee7bd4feeb5fd33fcad94631a2d0e3bdb", "7925731aaa1a2e9b6b8e12b80b39db0b947de318e84da503f18f75f6fa87f909"},
 	4: {"005e859bfce784a46d3d370483f9eeff5d22089e50efcdd6b8b7c3a9da404660", "5b289d0c65606526814757eb936337c161dc41a12488e0135d414dce50bc0ce3"},

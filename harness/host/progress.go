@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +18,7 @@ type Progress struct {
 	TurnID          session.TurnID
 	Epoch, Attempt  uint64
 	Mode, Text      string
+	RunningTools    []string `json:",omitzero"`
 	Done, Truncated bool
 	Statistics      *llm.GenerationStatistics `json:",omitzero"`
 	RetryAt         time.Time                 `json:",omitzero"`
@@ -244,11 +246,13 @@ func (a *progressAdapter) Respond(ctx context.Context, r llm.Request, o llm.Requ
 					current.Statistics = nil
 					started = now()
 				}
-				phaseChanged := current.Mode != p.Phase && (current.Mode == "compacting" || p.Phase != "")
+				phaseChanged := current.Mode != p.Phase && (current.Mode == "compacting" || current.Mode == llm.PhaseRunningTools || p.Phase != "")
 				current.Mode = "streaming"
 				if p.Phase != "" {
 					current.Mode = p.Phase
 				}
+				runningChanged := !slices.Equal(current.RunningTools, p.RunningTools)
+				current.RunningTools = slices.Clone(p.RunningTools)
 				current.Attempt = p.Attempt
 				if p.Tokens != nil {
 					tokens := p.Tokens.Safe()
@@ -272,7 +276,7 @@ func (a *progressAdapter) Respond(ctx context.Context, r llm.Request, o llm.Requ
 				draft.WriteString(strings.ToValidUTF8(pendingUTF8[:end], ""))
 				current.Text = draft.String()
 				pendingUTF8 = pendingUTF8[end:]
-				if p.Reset || phaseChanged || current.modelPhase() != modelPhase || lastBroadcast.IsZero() || now().Sub(lastBroadcast) >= 30*time.Millisecond {
+				if p.Reset || phaseChanged || runningChanged || current.modelPhase() != modelPhase || lastBroadcast.IsZero() || now().Sub(lastBroadcast) >= 30*time.Millisecond {
 					s.broadcast(Event{Kind: "progress"})
 					lastBroadcast = now()
 				}

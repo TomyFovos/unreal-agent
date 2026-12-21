@@ -11,6 +11,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/cmd/internal/tui"
 	"github.com/unreallabsai/unreal-agent/harness/analysis"
 	"github.com/unreallabsai/unreal-agent/harness/host/gateway"
+	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/modelcatalog"
 	"github.com/unreallabsai/unreal-agent/harness/permission"
 	"github.com/unreallabsai/unreal-agent/harness/session"
@@ -18,11 +19,12 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/viewer"
 )
 
-func withViewer(config gateway.Config, directory string) gateway.Config {
+func withViewer(config gateway.Config, directory string, sharedSubscription func() (llm.SubscriptionObservations, error)) gateway.Config {
 	handler := viewer.NewExtensionHandler(config.Host, directory)
 	reader := analysis.NewHostTreeReader(directory, config.Host)
-	handler.AnalysisRead = analysisExtensionRead(reader)
-	handler.AnalysisExport = analysisExtensionExport(reader)
+	handler.AnalysisRead = analysisExtensionRead(reader, sharedSubscription)
+	handler.AnalysisExport = analysisExtensionExport(reader, sharedSubscription)
+	handler.SharedSubscription = sharedSubscription
 	config.Extension = handler
 	return config
 }
@@ -41,7 +43,8 @@ func attachViewer(ctx context.Context, client *gateway.Client, id session.ID, di
 	initial := tui.ViewMode(remote.SavedView(readCtx))
 	cancelRead()
 	connections, _ := ctx.Value(launcherConnectionKey{}).(tui.ConnectionStore)
-	return tui.Terminal(ctx, tui.Config{Connections: connections, Client: client, ID: id, Viewer: panel.Snapshot, Command: childStartCommand(client, id, panel.Command), Updates: panel.Updates(),
+	usagePath, _ := ctx.Value(launcherSubscriptionKey{}).(string)
+	return tui.Terminal(ctx, tui.Config{Connections: connections, OnLogin: func(id string) { recordSubscriptionLogin(usagePath, id, time.Now().UTC()) }, Client: client, ID: id, Viewer: panel.Snapshot, Command: childStartCommand(client, id, panel.Command), Updates: panel.Updates(),
 		InitialView: initial, DisplayFile: displayFile, AnalysisRead: remoteAnalysisScreen(remote), AnalysisExportRead: remoteAnalysisExport(remote), AnalysisUsage: remote.AnalysisUsage, Spend: remote.Spend,
 		ViewerMemorySnapshot: panel.MemorySnapshot,
 		RegisterMemorySnapshot: func(collect func() tui.MemorySnapshot) {

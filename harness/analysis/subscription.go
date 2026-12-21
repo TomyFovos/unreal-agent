@@ -69,6 +69,8 @@ func SubscriptionProviderName(provider string) string {
 		return "OpenCode Go"
 	case "github-copilot":
 		return "Copilot"
+	case "antigravity":
+		return "agy"
 	default:
 		return provider
 	}
@@ -93,6 +95,9 @@ func subscriptionLines(r Report) []string {
 		}
 		if w.Status != "" {
 			fields = append(fields, w.Status)
+		}
+		if w.State == "reset_since" && w.ResetsAt.IsZero() {
+			fields = append(fields, "reset passed")
 		}
 		if !w.ResetsAt.IsZero() {
 			label := "resets "

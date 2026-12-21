@@ -18,6 +18,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/dap"
 	"github.com/unreallabsai/unreal-agent/harness/host"
 	"github.com/unreallabsai/unreal-agent/harness/host/gateway"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/opencodego"
@@ -78,6 +79,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		mode := flags.String("permission-mode", "full_access", "exec: permission mode selected by the operator")
 		subagentModelFile := flags.String("subagent-model-file", "", "shared initial default for Session role selections (internal launcher option)")
 		modelVersionsFile := flags.String("model-versions-file", "", "latest/all switch for older model versions, model-versions.json (internal launcher option)")
+		subscriptionUsageFile := flags.String("subscription-usage-file", "", "shared latest live subscription usage file (internal launcher option)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -90,6 +92,11 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		if args[0] == "exec" && (*promptFile == "" || *sessionID == "" || !permission.Mode(*mode).Valid()) {
 			return errors.New("exec requires --prompt-file, --session and a valid --permission-mode")
 		}
+		// Registered before the Host's Close defer, so LIFO shutdown closes the
+		// Host first (flushing pending observations) and only then the store.
+		subscriptionUsagePath := absolutePath(*subscriptionUsageFile)
+		subscriptionStore := newSubscriptionUsageStore(subscriptionUsagePath)
+		defer subscriptionStore.Close()
 		setHeapProfileSource(ctx, heapRoleHost, nil)
 		config, err := readServeConfiguration(*path)
 		if err != nil {
@@ -195,6 +202,11 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 			claudeAgent = &claudeCatalog{binary: binary}
 			health[claudeagent.ProviderID] = claudeAgent.check
 		}
+		var agyAgent *agyCatalog
+		if binary, e := agyBinary(config, os.Getenv); e == nil && (config.Runtime.Provider.Provider == agyagent.ProviderID || config.Providers[agyagent.ProviderID].Provider.Provider != "") {
+			agyAgent = &agyCatalog{binary: binary}
+			health[agyagent.ProviderID] = agyAgent.check
+		}
 		var copilotAgent *copilotCatalog
 		if binary, e := copilotBinary(config, os.Getenv); e == nil && (config.Runtime.Provider.Provider == copilotagent.ProviderID || config.Providers[copilotagent.ProviderID].Provider.Provider != "") {
 			copilotAgent = &copilotCatalog{binary: binary}
@@ -211,6 +223,9 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		if claudeAgent != nil {
 			catalogs[claudeagent.ProviderID] = func(readCtx context.Context) (modelcatalog.Catalog, error) { return claudeAgent.read(readCtx, false) }
 		}
+		if agyAgent != nil {
+			catalogs[agyagent.ProviderID] = func(readCtx context.Context) (modelcatalog.Catalog, error) { return agyAgent.read(readCtx, false) }
+		}
 		if copilotAgent != nil {
 			catalogs[copilotagent.ProviderID] = func(readCtx context.Context) (modelcatalog.Catalog, error) { return copilotAgent.read(readCtx, false) }
 		}
@@ -223,7 +238,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		}
 		apiReads := map[string]func(context.Context, bool) (modelcatalog.Catalog, error){}
 		apiRuntimes := cloneBackends(config.Providers)
-		apiRuntimes[config.Runtime.Provider.Provider] = agentrunner.ProviderRuntime{Provider: config.Runtime.Provider, ReasoningEffort: config.Runtime.ReasoningEffort, Claude: config.Runtime.Claude, Copilot: config.Runtime.Copilot}
+		apiRuntimes[config.Runtime.Provider.Provider] = agentrunner.ProviderRuntime{Provider: config.Runtime.Provider, ReasoningEffort: config.Runtime.ReasoningEffort, Claude: config.Runtime.Claude, Copilot: config.Runtime.Copilot, Agy: config.Runtime.Agy}
 		for id, p := range apiRuntimes {
 			if b := apiBackendWithModels(p, config.apiKeySources()[id], registry.CompatibleModels()); b.Catalog != nil {
 				apiReads[id], health[id] = b.Catalog, b.Check
@@ -237,7 +252,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 			discovered = &agentrunner.DiscoveredBackends{}
 		}
 		modelVersionsPath := absolutePath(*modelVersionsFile)
-		runtimeConfig, templates, err := withParentSubagents(agentrunner.RuntimeConfig{ModelVersions: agentrunner.NewModelVersionFilter(modelVersionsPath), CredentialSources: config.apiKeySources(), BuiltinSubagents: builtinSubagents, ReplyPath: config.ReplyPath, Context: config.Context, ContextFile: contextFile, MaxActiveChildren: config.MaxActiveChildren, Identity: config.Runtime, SessionDirectory: *directory, Providers: registry, Credentials: resolver, LanguageTools: languageTools, DebugAdapters: config.DebugAdapters, Backends: config.Providers, Health: health, Catalogs: catalogs, Discovered: discovered}, config.Subagents, capabilityPolicy, *credentials, childDefaultCredentials, codexPath, subagentModelPath, modelVersionsPath)
+		runtimeConfig, templates, err := withParentSubagents(agentrunner.RuntimeConfig{ModelVersions: agentrunner.NewModelVersionFilter(modelVersionsPath), CredentialSources: config.apiKeySources(), BuiltinSubagents: builtinSubagents, ReplyPath: config.ReplyPath, Context: config.Context, ContextFile: contextFile, MaxActiveChildren: config.MaxActiveChildren, Identity: config.Runtime, SessionDirectory: *directory, Providers: registry, Credentials: resolver, LanguageTools: languageTools, DebugAdapters: config.DebugAdapters, Backends: config.Providers, Health: health, Catalogs: catalogs, Discovered: discovered, SubscriptionUsageFile: subscriptionUsagePath, OnSubscriptionUsage: subscriptionStore.Observe, SharedSubscription: subscriptionStore.Read}, config.Subagents, capabilityPolicy, *credentials, childDefaultCredentials, codexPath, subagentModelPath, modelVersionsPath)
 		if err != nil {
 			return err
 		}
@@ -288,7 +303,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		if err = json.Unmarshal(identity, &runtimeConfig.Identity); err != nil {
 			return err
 		}
-		catalogUI := modelUI{apiReads: apiReads, rediscover: rediscover, supported: config.providerStatuses, runtime: runtimeConfig, templates: templates, policy: policy, codexRead: codexRead, claudeAgent: claudeAgent, copilotAgent: copilotAgent, openCodeGo: openCodeGoModels, subagentModel: roleModels}
+		catalogUI := modelUI{apiReads: apiReads, rediscover: rediscover, supported: config.providerStatuses, runtime: runtimeConfig, templates: templates, policy: policy, codexRead: codexRead, claudeAgent: claudeAgent, copilotAgent: copilotAgent, agyAgent: agyAgent, openCodeGo: openCodeGoModels, subagentModel: roleModels}
 		if subagentModelPath != "" {
 			build := factory
 			factory = func(ctx context.Context, id session.ID) (host.Runtime, error) {
@@ -319,7 +334,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 			}
 		}
 		var failureLog sync.Mutex
-		owner, err := host.New(ctx, host.Config{Directory: *directory, Build: factory, PermissionMaximum: modeMaximum, OnFailure: func(id session.ID, cause error) {
+		owner, err := host.New(ctx, host.Config{Directory: *directory, Build: factory, PermissionMaximum: modeMaximum, OnSubscriptionUsage: subscriptionStore.Observe, OnFailure: func(id session.ID, cause error) {
 			failureLog.Lock()
 			defer failureLog.Unlock()
 			fmt.Fprintln(output, gateway.SafeReason(fmt.Sprintf("session %s: %v", id, cause)))
@@ -340,7 +355,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 		if err != nil {
 			return err
 		}
-		gatewayConfig := withViewer(gateway.Config{Host: owner, Policy: policy, Configuration: identity, Auth: auth, Workspace: workspace, ReplyPath: config.ReplyPath}, *directory)
+		gatewayConfig := withViewer(gateway.Config{Host: owner, Policy: policy, Configuration: identity, Auth: auth, Workspace: workspace, ReplyPath: config.ReplyPath}, *directory, subscriptionStore.Read)
 		binding := launcherHostBinding{Configuration: absolutePath(*path), Sessions: absolutePath(*directory), Credentials: absolutePath(*credentials), CodexFile: absolutePath(*codexFile), Normal: *normal, OpenCodeGoDisabled: !buildfeatures.OpenCodeGoEnabled}
 		models := catalogUI
 		models.binding, models.owner, models.next = &binding, owner, gatewayConfig.Extension

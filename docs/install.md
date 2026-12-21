@@ -19,6 +19,8 @@ For a subscription connection, prepare the login inside the Linux environment wh
 - **Claude:** Install the official Claude Code CLI, run `claude` in Bash, and execute `/login` inside Claude Code with your Claude subscription.
 - **Codex:** Install the official Codex CLI and run `codex login` in Bash with your ChatGPT subscription.
 - **GitHub Copilot:** Install the official `copilot` CLI in the same environment and run `copilot login`. Select the connection in `/model` after installation.
+- **Antigravity** — Run the official `agy` CLI in the same environment and sign in with Google. Once `agy models` lists your models, select one explicitly with `/model`. Kit installation does not start the CLI.
+  To deliver additional instructions during a turn, run `unreal-agent agy-hook install`. The macOS installer attempts setup only when it finds the CLI and preserves unrelated hooks with the same name. Run `unreal-agent agy-hook uninstall` to remove the installed hook.
 - **Docker Sandbox (host-managed Codex OAuth):** Prepare the host login instead. See [Providers — Docker Sandboxes Codex OAuth](providers.md#docker-sandboxes-codex-oauth).
 
 > **Note:** Use `/login` to launch the official ChatGPT, Claude or Copilot login command. You can also change a managed API key or add a named OpenAI-compatible service from the terminal. See [connections](connections.md) for details. Installation also succeeds without a login (exit code `0`). After a later login, run `/model refresh` and select the connection; no reinstall is needed. If you explicitly disabled a subscription provider, re-enable it with `bash development.sh --configure-providers --codex-auto` for Codex or `bash development.sh --configure-providers` for Claude.
@@ -107,7 +109,7 @@ unreal --where NAME     # print the folder(s) that have Session NAME
 
 (`unreal-agent folders ...` is the same subcommand without the wrapper.)
 
-The folder is the Git worktree root containing the current directory (the directory itself outside Git), with symlinks resolved. One Host runs per folder, with its own configuration `~/.config/unreal-agent/folders/<ID>/runtime.json` and state `~/.local/state/unreal-agent/folders/<ID>/` (`<ID>` is `r-` plus the first 16 hex characters of the SHA-256 of the folder path). The default folder — `Runtime.Workspace` in `~/.config/unreal-agent/runtime.json` — keeps that file and `~/.local/state/unreal-agent` and launches with no extra flags. Folders share the Claude login, the OpenCode Go API key, and the initial subagent role defaults. Each Session saves its own role choices. The Claude sandbox allows the Session's Host socket so the subagent CLI can reach it.
+The folder is the Git worktree root containing the current directory (the directory itself outside Git), with symlinks resolved. One Host runs per folder, with its own configuration `~/.config/unreal-agent/folders/<ID>/runtime.json` and state `~/.local/state/unreal-agent/folders/<ID>/` (`<ID>` is `r-` plus the first 16 hex characters of the SHA-256 of the folder path). The default folder — `Runtime.Workspace` in `~/.config/unreal-agent/runtime.json` — keeps that file and `~/.local/state/unreal-agent` and launches with no extra flags. Folders share the Claude login, the OpenCode Go API key, the initial subagent role defaults, and the latest live subscription usage (`subscription-usage.json`). Each Session saves its own role choices. The Claude sandbox allows the Session's Host socket so the subagent CLI can reach it.
 
 Roll back with an older revision: `make mac-install REV=<older commit>`.
 
@@ -189,6 +191,6 @@ Pass these flags to `bash development.sh` during installation or update (not to 
 
 Enabled kits also accept `bash development.sh --opencode-go-api-key-file /absolute/go.key` (a 0600 file) or `--opencode-go-api-key-env MY_GO_KEY` (an explicitly named environment variable). The key is stored in Unreal’s managed store without printing it; select OpenCode Go explicitly with `/model`.
 
-The common launcher shares the managed credential directory and default subagent choices across workspaces. An existing shared choice is preserved. Session records and logs remain workspace-specific. See [role selection](opencode-go.md#roles).
+The common launcher shares the managed credential directory, default subagent choices, and latest live subscription usage (`subscription-usage.json`) across workspaces. An existing shared choice is preserved. Session records and logs remain workspace-specific. See [role selection](opencode-go.md#roles).
 
 A kit marked `opencode_go_enabled: false` in `KIT.json` rejects both options with a distribution-disabled message. Saving a key through `unreal-agent-auth` also fails in that build. Runtime settings and environment variables cannot restore the connection. An older Session choosing it stays open with guidance to use `/model` for another connection. Use `unreal-agent --version` to check the compiled choice; rebuilding from source is required to change it. See [distribution builds](distribution.md#distribution-builds-without-opencode-go).

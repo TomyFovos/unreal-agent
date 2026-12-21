@@ -50,7 +50,7 @@ func configureClaudeChildCommands(runtime *agentrunner.RuntimeConfig, c subagent
 		if err := os.Mkdir(directory, 0700); err != nil {
 			return nil, err
 		}
-		config := withViewer(gateway.Config{Host: owner}, c.SessionDirectory)
+		config := withViewer(gateway.Config{Host: owner}, c.SessionDirectory, runtime.SharedSubscription)
 		config.Extension = modelUI{owner: owner, runtime: configuration, templates: c.Subagents, childLayer: layer, next: config.Extension}
 		commands, err := gateway.StartSessionCommands(ctx, socket, config)
 		if err != nil {

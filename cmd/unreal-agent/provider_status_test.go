@@ -208,6 +208,9 @@ func TestCommonPreflightExplicitDeclinesAndTrustPair(t *testing.T) {
 }
 
 func TestCommonProviderPreflightExecutableStreams(t *testing.T) {
+	// Only the two declined routes belong in this machine status; keep the
+	// operator's own CLIs out of it.
+	t.Setenv("PATH", t.TempDir())
 	args := []string{"providers", "--codex-disabled", "--claude-disabled"}
 	var stdout, stderr bytes.Buffer
 	if err := runExecutableWithStreams(t.Context(), "unreal-agent", args, &stdout, &stderr); err != nil {
@@ -262,5 +265,36 @@ func TestInitialProviderIsChosenWithoutAsking(t *testing.T) {
 	}
 	if id, err := choose([]string{"openai-codex"}); err != nil || id != "openai-codex" {
 		t.Fatalf("got %q, %v; want the only provider", id, err)
+	}
+}
+
+// The common Kit checks the exact set of configured bootstrap providers. Optional
+// session backends must neither change its wire format nor run during install.
+func TestCommonPreflightSkipsInstalledAgy(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"signed-in", fakeAgyModels()},
+		{"signed-out", "echo 'Please sign in to view available models.' >&2\nexit 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("PATH", dir)
+			marker := filepath.Join(dir, "invoked")
+			writeFakeAgy(t, dir, "echo invoked > \"$HOME/invoked\"\n"+tc.body)
+			var out bytes.Buffer
+			if err := runProviderPreflight(t.Context(), []string{"--codex-disabled", "--claude-disabled"}, &out); err != nil {
+				t.Fatal(err)
+			}
+			var result struct{ Providers []modelcatalog.Provider }
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Providers) != 2 || result.Providers[0].ID != "openai-codex" || result.Providers[1].ID != "claude" {
+				t.Fatalf("unexpected common Kit statuses: %s", out.String())
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("Kit started optional CLI, marker error = %v", err)
+			}
+		})
 	}
 }

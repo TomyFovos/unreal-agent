@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/unreallabsai/unreal-agent/internal/buildfeatures"
 )
 
 func TestLauncherSharedStateDirectory(t *testing.T) {
@@ -118,5 +120,78 @@ func TestLauncherSubagentModelMigrationConcurrentAndMissing(t *testing.T) {
 	data, err := os.ReadFile(shared)
 	if err != nil || string(data) != choices[0] && string(data) != choices[1] {
 		t.Fatal("concurrent migration lost both choices", err)
+	}
+}
+
+// --subscription-usage-file follows STATE, moves to the shared state, is not
+// part of the Host binding, and is passed to the background Host.
+func TestLauncherSubscriptionUsageFileSharedStateAndBackgroundArguments(t *testing.T) {
+	root := privateCLIDirectory(t)
+	env := map[string]string{"HOME": root}
+	getenv := func(key string) string { return env[key] }
+	state := filepath.Join(root, "state")
+	shared := filepath.Join(root, "shared")
+
+	bindingOf := func(o launchOptions) launcherHostBinding {
+		return launcherHostBinding{Configuration: o.config, Sessions: o.sessions, Credentials: o.credentials, CodexFile: o.codexFile, Normal: o.normal, OpenCodeGoDisabled: !buildfeatures.OpenCodeGoEnabled}
+	}
+	argumentValue := func(args []string, option string) (string, bool) {
+		for index, arg := range args {
+			if arg == option && index+1 < len(args) {
+				return args[index+1], true
+			}
+		}
+		return "", false
+	}
+
+	o, err := parseLaunchOptions([]string{"name", "--state-directory", state}, io.Discard, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(state, "subscription-usage.json")
+	args := backgroundArguments(o)
+	value, ok := argumentValue(args, "--subscription-usage-file")
+	if o.subscriptionUsage != file || !ok || value != file {
+		t.Fatalf("state path: subscriptionUsage=%q args=%q", o.subscriptionUsage, args)
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatalf("the launcher wrote the usage file: %v", err)
+	}
+
+	withFlag, err := parseLaunchOptions([]string{"name", "--state-directory", state, "--shared-state-directory", shared}, io.Discard, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedFile := filepath.Join(shared, "subscription-usage.json")
+	sharedArgs := backgroundArguments(withFlag)
+	value, ok = argumentValue(sharedArgs, "--subscription-usage-file")
+	if withFlag.subscriptionUsage != sharedFile || !ok || value != sharedFile {
+		t.Fatalf("shared path: subscriptionUsage=%q args=%q", withFlag.subscriptionUsage, sharedArgs)
+	}
+	if withFlag.state != state {
+		t.Fatalf("shared state changed the per-folder state: %q", withFlag.state)
+	}
+	if bindingOf(withFlag) != bindingOf(o) {
+		t.Fatalf("shared subscription usage changed the Host binding: %+v vs %+v", bindingOf(withFlag), bindingOf(o))
+	}
+
+	// A relative shared state becomes absolute before the usage path is built.
+	t.Chdir(root)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := parseLaunchOptions([]string{"name", "--state-directory", state, "--shared-state-directory", "shared"}, io.Discard, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeFile := filepath.Join(cwd, "shared", "subscription-usage.json")
+	relativeArgs := backgroundArguments(relative)
+	value, ok = argumentValue(relativeArgs, "--subscription-usage-file")
+	if relative.subscriptionUsage != relativeFile || !ok || value != relativeFile {
+		t.Fatalf("relative shared path: subscriptionUsage=%q args=%q", relative.subscriptionUsage, relativeArgs)
+	}
+	if bindingOf(relative) != bindingOf(o) {
+		t.Fatalf("relative shared subscription usage changed the Host binding: %+v vs %+v", bindingOf(relative), bindingOf(o))
 	}
 }

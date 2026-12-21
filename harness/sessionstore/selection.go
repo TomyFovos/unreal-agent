@@ -147,7 +147,7 @@ func (s *RuntimeSelection) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 // A selection with no effort is valid where the provider can send no
-// reasoning field, including Claude, OpenAI API, and OpenCode Go models whose
+// reasoning field, including Claude, OpenAI API, Antigravity CLI, and OpenCode Go models whose
 // catalogs advertise no effort (docs/opencode-go.md).
 func (s RuntimeSelection) Validate() error {
 	if len(s.Binding) > 128<<10 || s.Binding != "" && !jsontext.Value(s.Binding).IsValid() {

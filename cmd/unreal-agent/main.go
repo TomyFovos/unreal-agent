@@ -29,6 +29,9 @@ func runExecutableWithStreams(ctx context.Context, name string, args []string, s
 		_, err := fmt.Fprintln(stdout, buildfeatures.Version(""))
 		return err
 	}
+	if name != "unreal" && len(args) != 0 && args[0] == "agy-hook" {
+		return runAgyHook(args[1:], os.Stdin, stdout)
+	}
 	if isSubagentCommand(name, args) {
 		return runSubagentCLI(ctx, args[1:], os.Stdin, stdout)
 	}

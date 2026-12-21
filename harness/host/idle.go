@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"slices"
 
 	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
@@ -88,7 +89,7 @@ func (a *progressAdapter) Idle(ctx context.Context, r llm.Request, o llm.Request
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if !done && ctx.Err() == nil && s.running && s.progressEpoch == epoch && s.currentTurn() == turn {
-			s.progress = &Progress{TurnID: turn, Epoch: epoch, Attempt: p.Attempt, Mode: p.Phase}
+			s.progress = &Progress{TurnID: turn, Epoch: epoch, Attempt: p.Attempt, Mode: p.Phase, RunningTools: slices.Clone(p.RunningTools)}
 			s.broadcast(Event{Kind: "progress"})
 		}
 	}

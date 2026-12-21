@@ -22,6 +22,9 @@ const (
 // SubscriptionObservation pairs a provider's allowance window with the time
 // its activity was recorded in canonical history.
 type SubscriptionObservation struct {
+	// LoginBoundary is a local, provider-wide cutoff. No CLI identity or
+	// credential is stored. An empty window keeps it out of usage reports.
+	LoginBoundary        bool `json:",omitzero"`
 	Provider             string
 	ObservedAt           time.Time `json:",omitzero"`
 	PercentObservedAt    time.Time `json:",omitzero"` // when a later status carries an older percentage
@@ -65,16 +68,52 @@ func (o SubscriptionObservation) HasWindow() bool {
 }
 
 // SameCycle permits the provider to round a reset's Unix timestamp by a
-// second between requests. The period is part of the window's identity.
+// second between requests. Claude's /usage prints the reset minute while the
+// event stream can name the exact second in that minute, so a minute-aligned
+// or /usage observation also matches a reset within the same minute. The
+// period is part of the window's identity.
 func (o SubscriptionObservation) SameCycle(other SubscriptionObservation) bool {
 	const resetJitter = 2 * time.Second
-	return o.Provider == other.Provider && o.Window == other.Window && o.PeriodMinutes() == other.PeriodMinutes() &&
-		o.HasWindow() && (o.ResetsAt.IsZero() && other.ResetsAt.IsZero() ||
-		!o.ResetsAt.IsZero() && !other.ResetsAt.IsZero() && o.ResetsAt.Sub(other.ResetsAt).Abs() <= resetJitter)
+	if o.Provider != other.Provider || o.Window != other.Window || o.PeriodMinutes() != other.PeriodMinutes() || !o.HasWindow() {
+		return false
+	}
+	if o.ResetsAt.IsZero() || other.ResetsAt.IsZero() {
+		return o.ResetsAt.IsZero() && other.ResetsAt.IsZero()
+	}
+	diff := o.ResetsAt.Sub(other.ResetsAt).Abs()
+	if o.Provider == "claude" &&
+		(o.ResetsAt.Second() == 0 && o.ResetsAt.Nanosecond() == 0 ||
+			other.ResetsAt.Second() == 0 && other.ResetsAt.Nanosecond() == 0 ||
+			o.PercentFromClaudeUsage || other.PercentFromClaudeUsage) &&
+		(diff <= time.Minute || o.ResetsAt.Truncate(time.Minute).Equal(other.ResetsAt.Truncate(time.Minute))) {
+		return true
+	}
+	return diff <= resetJitter
+}
+
+// ResetDeadline is when the current window ends. A window whose reset was not
+// reported still ends one period after its percentage was recorded.
+func (o SubscriptionObservation) ResetDeadline() time.Time {
+	if !o.ResetsAt.IsZero() {
+		return o.ResetsAt
+	}
+	period := o.PeriodMinutes()
+	if period <= 0 {
+		return time.Time{}
+	}
+	at := o.ObservedAt
+	if o.UsedPercent != nil && !o.PercentTime().IsZero() {
+		at = o.PercentTime()
+	}
+	if at.IsZero() {
+		return time.Time{}
+	}
+	return at.Add(time.Duration(period) * time.Minute)
 }
 
 func (o SubscriptionObservation) ResetPassed(now time.Time) bool {
-	return !o.ResetsAt.IsZero() && !now.Before(o.ResetsAt)
+	deadline := o.ResetDeadline()
+	return !deadline.IsZero() && !now.Before(deadline)
 }
 
 // SubscriptionObservations retains one observation per provider and window.
@@ -154,7 +193,42 @@ func (o *SubscriptionObservation) carryClaudeUsagePercent(prior SubscriptionObse
 	o.PercentFromClaudeUsage = true
 }
 
+// An older Host can flush after another terminal logged in, and the
+// viewer can merge history in either order. Keep one cutoff per provider.
+// A status recorded after login can still carry a pre-login percentage.
+func (o *SubscriptionObservation) beforeLogin(at time.Time) bool {
+	if o.ObservedAt.IsZero() {
+		return false
+	} // unobserved report placeholder
+	if !o.ObservedAt.After(at) {
+		return true
+	}
+	if o.UsedPercent != nil && !o.PercentTime().After(at) {
+		o.UsedPercent, o.PercentObservedAt, o.PercentFromClaudeUsage = nil, time.Time{}, false
+	}
+	return false
+}
+
 func (latest *SubscriptionObservations) add(o SubscriptionObservation) {
+	for _, prior := range *latest {
+		if prior.LoginBoundary && prior.Provider == o.Provider && o.beforeLogin(prior.ObservedAt) {
+			return
+		}
+	}
+	if o.LoginBoundary {
+		if o.ObservedAt.IsZero() {
+			return
+		}
+		kept := (*latest)[:0]
+		for _, prior := range *latest {
+			if prior.Provider == o.Provider && prior.beforeLogin(o.ObservedAt) {
+				continue
+			}
+			kept = append(kept, prior)
+		}
+		*latest = append(kept, o)
+		return
+	}
 	if o.Provider == "claude" {
 		if o.Window == "" {
 			for i := range *latest {
@@ -162,7 +236,7 @@ func (latest *SubscriptionObservations) add(o SubscriptionObservation) {
 			}
 		} else if o.Status == "rejected" {
 			for _, prior := range *latest {
-				if prior.Provider == "claude" && prior.Window == "" {
+				if prior.Provider == "claude" && prior.Window == "" && !prior.LoginBoundary {
 					o.recoverAfterSuccess(prior.ObservedAt)
 					break
 				}
@@ -173,7 +247,7 @@ func (latest *SubscriptionObservations) add(o SubscriptionObservation) {
 		o.invalidatePercent(o.ObservedAt)
 	}
 	i := slices.IndexFunc(*latest, func(prior SubscriptionObservation) bool {
-		return prior.Provider == o.Provider && prior.Window == o.Window
+		return !prior.LoginBoundary && prior.Provider == o.Provider && prior.Window == o.Window
 	})
 	if i < 0 {
 		*latest = append(*latest, o)
@@ -185,6 +259,19 @@ func (latest *SubscriptionObservations) add(o SubscriptionObservation) {
 	}
 	if older.PercentInvalidatedAt.After(newer.PercentInvalidatedAt) {
 		newer.invalidatePercent(older.PercentInvalidatedAt)
+	}
+	// The stream names the reset's exact second while /usage prints only its
+	// minute. A later observation without a reset, or a /usage sample merged
+	// through an exact-second event (including subsequent /usage refreshes in
+	// the same cycle), keeps that exact second.
+	if newer.hasClaudeUsagePercent() && !older.ResetsAt.IsZero() && older.ResetsAt.After(newer.ObservedAt) {
+		if newer.ResetsAt.IsZero() {
+			newer.ResetsAt = older.ResetsAt
+		} else if newer.SameCycle(older) && (!older.PercentFromClaudeUsage ||
+			(older.ResetsAt.Second() != 0 || older.ResetsAt.Nanosecond() != 0) &&
+				newer.ResetsAt.Second() == 0 && newer.ResetsAt.Nanosecond() == 0) {
+			newer.ResetsAt = older.ResetsAt
+		}
 	}
 	if older.hasClaudeUsagePercent() {
 		newer.carryClaudeUsagePercent(older)

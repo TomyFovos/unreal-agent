@@ -8,13 +8,13 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/tool"
 )
 
-// WithCLIRecords appends the two CLI record tools to a copy: a caller's Tools
+// WithCLIRecords appends the CLI record tools to a copy: a caller's Tools
 // with spare capacity keeps its own elements unchanged.
 func TestWithCLIRecordsCopiesTheToolList(t *testing.T) {
-	tools := make([]string, 1, 4)
+	tools := make([]string, 1, 5)
 	tools[0] = tool.BashName
 	got := WithCLIRecords(permission.Config{Tools: tools})
-	if want := []string{tool.BashName, tool.ClaudeCodeName, tool.CopilotCLIName}; !slices.Equal(got.Tools, want) {
+	if want := []string{tool.BashName, tool.ClaudeCodeName, tool.CopilotCLIName, tool.AntigravityCLIName}; !slices.Equal(got.Tools, want) {
 		t.Fatalf("permission tools = %v, want %v", got.Tools, want)
 	}
 	for i, name := range tools {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/unreallabsai/unreal-agent/harness/host"
+	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/operation"
 	"github.com/unreallabsai/unreal-agent/harness/session"
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
@@ -85,6 +86,10 @@ type ParentReader struct {
 	Host      *host.Host
 	ParentID  session.ID
 	Directory string
+	// SharedSubscription, when set, supplies allowance observations shared
+	// across Sessions and folders (for example from the process-wide store).
+	// They are merged with the parent's descendant observations.
+	SharedSubscription func() (llm.SubscriptionObservations, error)
 }
 
 func (r ParentReader) owner(ctx context.Context) (*host.Session, error) {

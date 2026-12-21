@@ -343,3 +343,50 @@ func TestOperationWaitsForChildrenDecodesEscapedCommand(t *testing.T) {
 		t.Fatal("a command without wait was detected")
 	}
 }
+
+// Claude's /usage prints a minute-aligned reset while a stream event names the
+// exact second. ContextSubscription carries every sample's reset but not
+// PercentFromClaudeUsage, so the minute-aligned SameCycle check keeps the
+// earlier /usage sample in the forecast.
+func TestAllowanceForecastKeepsMinuteAlignedUsageSampleAgainstSecondReset(t *testing.T) {
+	start := time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC)
+	at := start.Add(30 * time.Minute)
+	minuteReset := at.Add(10 * time.Minute)
+	exactReset := minuteReset.Add(43 * time.Second)
+	window := SubscriptionWindow{SubscriptionObservation: llm.SubscriptionObservation{
+		Provider: "claude", ObservedAt: at,
+		SubscriptionUsage: llm.SubscriptionUsage{Window: "five_hour", UsedPercent: new(30.0), ResetsAt: exactReset},
+	}}
+	observation := func(t time.Time, used float64, reset time.Time) ContextSubscription {
+		return ContextSubscription{ContextDimensions: ContextDimensions{ModelKey: ModelKey{Provider: "claude"}},
+			At: t, Window: "five_hour", UsedPercent: ContextNumber{Value: &used}, ResetsAt: &reset}
+	}
+	r := Report{ContextMeasurements: &ContextMeasurements{Totals: ContextScope{Subscription: []ContextSubscription{
+		observation(start, 20, minuteReset),
+		observation(at, 30, exactReset),
+	}}}}
+	f := r.ForecastAllowance(window)
+	if !f.Rate.Known || math.Abs(f.Rate.Value-20) > 1e-9 || len(f.History) != 2 || !f.History[0].At.Equal(start) || !f.History[1].At.Equal(at) {
+		t.Fatalf("minute-aligned /usage sample dropped after an exact-second reset: %+v", f)
+	}
+}
+
+func TestSubscriptionLinesResetSinceWithoutResetTime(t *testing.T) {
+	observed := time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC)
+	report := Report{At: observed.Add(5 * time.Hour), Tree: &TreeReport{}, SubscriptionUsage: []SubscriptionWindow{{
+		SubscriptionObservation: llm.SubscriptionObservation{
+			Provider: "claude", ObservedAt: observed,
+			SubscriptionUsage: llm.SubscriptionUsage{Window: "five_hour", Status: "allowed", UsedPercent: new(18.0)},
+		},
+		State: "reset_since",
+	}}}
+	report.SubscriptionUsage[0].UsedPercent = nil
+	want := "Claude five_hour · allowed · reset passed · observed " + observed.Format(time.RFC3339)
+	if got := strings.Join(subscriptionLines(report), "\n"); got != want {
+		t.Fatalf("subscription lines:\ngot  %q\nwant %q", got, want)
+	}
+	markdown, err := Encode(report, "markdown")
+	if err != nil || !strings.Contains(string(markdown), "five\\_hour / allowed / reset passed") {
+		t.Fatalf("Markdown dropped the reset state: %v %s", err, markdown)
+	}
+}

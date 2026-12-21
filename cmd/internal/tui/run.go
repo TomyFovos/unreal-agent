@@ -47,6 +47,7 @@ type Config struct {
 	PurposeSettings      PurposeSettingsFunc
 	Connections          ConnectionStore
 	Login                func(context.Context, string) error
+	OnLogin              func(string)
 	WatchPermissions     func(context.Context, string) (permission.ControlConnection, error)
 	Client               Client
 	ID                   session.ID
@@ -490,18 +491,21 @@ func Run(ctx context.Context, c Config) error {
 				u.Picker = operationPermissionConfirmation(s, s.Permissions.Pending[0])
 			}
 			files.sync(s, &u, &editor)
-			streaming := s.Progress != nil && s.Progress.Mode == "streaming" && !s.Progress.Done
+			streaming := draftPhase(s.Progress) && !s.Progress.Done
+			// Ctrl+O changes rows above and below the viewport. Anchor the
+			// entry being read instead of treating the extra rows as appends.
+			detailsChanged := u.cache.conversation.details != u.ToolDetails
 			var anchor scrollAnchor
-			if u.analysis == nil && !u.HistoryTop && previousWidth > 0 && previousWidth != width && previousView != ViewOrchestration &&
+			if u.analysis == nil && !u.HistoryTop && previousWidth > 0 && (previousWidth != width || detailsChanged) && previousView != ViewOrchestration &&
 				(u.Scroll > 0 || u.Transcript != nil && u.Transcript.Last < s.After) {
-				anchor = topScrollAnchor(&u.cache.conversation, u.Scroll, previousConversationHeight)
+				anchor = topScrollAnchor(&u.cache.conversation, u.Scroll, previousConversationHeight, detailsChanged)
 				if anchor.id.ordinal == -1 && previousDraft != scrollDraft(s) {
 					anchor = scrollAnchor{}
 				}
 			}
 			frame = RenderFrame(s, u, width, height)
 			if anchor.height != 0 && frame.View != ViewOrchestration && frame.ConversationHeight > 0 {
-				if scroll, ok := anchor.resized(&u.cache.conversation, frame); ok && scroll != u.Scroll {
+				if scroll, ok := anchor.position(&u.cache.conversation, frame, previousWidth != width); ok && scroll != u.Scroll {
 					u.Scroll = scroll
 					frame = RenderFrame(s, u, width, height)
 				}
@@ -530,7 +534,7 @@ func Run(ctx context.Context, c Config) error {
 			if u.Sheet != nil {
 				u.Sheet.Offset = frame.SheetOffset
 			}
-			if u.analysis == nil && !u.HistoryTop && frame.View != ViewOrchestration && previousView == frame.View && u.Scroll > 0 && previousWidth == width && previousHeight == height && (previousRows != frame.ConversationRows || previousStreaming != streaming) {
+			if u.analysis == nil && !u.HistoryTop && frame.View != ViewOrchestration && previousView == frame.View && !detailsChanged && u.Scroll > 0 && previousWidth == width && previousHeight == height && (previousRows != frame.ConversationRows || previousStreaming != streaming) {
 				// Preserve the first visible canonical row when incoming data or
 				// the streaming pulse changes the available transcript height.
 				u.Scroll = max(0, u.Scroll+frame.ConversationRows-previousRows-frame.ConversationHeight+previousConversationHeight)
@@ -814,6 +818,9 @@ func Run(ctx context.Context, c Config) error {
 					if e != nil {
 						notice(e.Error(), "warning")
 						continue
+					}
+					if c.OnLogin != nil {
+						c.OnLogin(action)
 					}
 				}
 				if c.Connections == nil && m.Snapshot().Selection == nil {
@@ -1214,6 +1221,12 @@ func Run(ctx context.Context, c Config) error {
 			// A file completion edits the composer. Other pickers and sheets
 			// own their input, even while waiting for a new page.
 			if u.Sheet != nil || u.Picker != nil && u.Picker.Kind != "file" {
+				continue
+			}
+			// Ctrl+O switches the conversation's tool calls between grouped
+			// chips and one line per call.
+			if key.Name == "tooldetails" {
+				u.ToolDetails = !u.ToolDetails
 				continue
 			}
 			// Home/End retain composer semantics while editing. Ctrl+Home/End

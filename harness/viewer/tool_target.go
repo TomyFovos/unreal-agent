@@ -105,6 +105,26 @@ func SafeToolTarget(c llm.ToolCall) string {
 			detail = command
 		}
 		target = strings.TrimSpace(o.Tool + " " + detail)
+	case "antigravity_cli":
+		// A call the Antigravity CLI ran itself: show its tool and what it acted on.
+		var o struct {
+			Tool  string `json:"tool"`
+			Input struct {
+				CommandLine string `json:"CommandLine"`
+				Path        string `json:"Path"`
+			} `json:"input"`
+		}
+		if json.Unmarshal([]byte(c.Arguments), &o) != nil {
+			return ""
+		}
+		detail := o.Input.Path
+		if command := strings.SplitN(o.Input.CommandLine, "\n", 2)[0]; command != "" {
+			if shellEnvironmentAssignment.MatchString(command) || strings.HasPrefix(strings.TrimSpace(command), "env ") {
+				return o.Tool
+			}
+			detail = command
+		}
+		target = strings.TrimSpace(o.Tool + " " + detail)
 	}
 	// Mask sensitive display arguments before clipping so a sensitive prefix
 	// cannot be hidden by truncation. Retain the rest of the tool target.

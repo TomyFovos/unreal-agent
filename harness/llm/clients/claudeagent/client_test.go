@@ -33,6 +33,7 @@ type harness struct {
 	responses []llm.Response
 	commands  []string
 	progress  strings.Builder
+	events    []llm.Progress
 }
 
 func newHarness(t *testing.T, scenario string, env ...string) *harness {
@@ -104,7 +105,12 @@ func (h *harness) respond(ctx context.Context, input ...llm.Item) (llm.Response,
 	return h.client.Respond(ctx, llm.Request{Model: llm.Model{ID: "opus", ReasoningEffort: llm.ReasoningEffortMax}, Input: input}, llm.RequestOptions{
 		Identity: llm.RequestIdentity{SessionID: "session-1"},
 		Tools:    h.tools,
-		Progress: func(p llm.Progress) { h.mu.Lock(); h.progress.WriteString(p.Delta); h.mu.Unlock() },
+		Progress: func(p llm.Progress) {
+			h.mu.Lock()
+			h.progress.WriteString(p.Delta)
+			h.events = append(h.events, p)
+			h.mu.Unlock()
+		},
 	})
 }
 
@@ -128,6 +134,16 @@ func TestPostToolBatchSendsPeerContextWithSteering(t *testing.T) {
 	if !strings.Contains(text, ranPrefix) || !strings.HasSuffix(text, want) || strings.Count(text, "Which test?") != 1 {
 		t.Fatalf("additionalContext = %q", text)
 	}
+}
+
+func (h *harness) progressEvents() []llm.Progress {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	events := slices.Clone(h.events)
+	for i := range events {
+		events[i].RunningTools = slices.Clone(events[i].RunningTools)
+	}
+	return events
 }
 
 func user(text string) llm.Item {

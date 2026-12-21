@@ -23,7 +23,7 @@ import (
 // that the projection or the summary uses changes. TestNodeSummaryVersion
 // records a fingerprint of those types and a digest of a fixed tree's
 // summaries for each version, and fails until both are updated together.
-const summaryVersion = 6
+const summaryVersion = 7
 
 // frozenNode is the report input of a finished child, decoded from the
 // summary beside its archived record instead of replayed from that record.

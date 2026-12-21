@@ -27,16 +27,16 @@ func (translator unavailableTranslator) errorMessage() string {
 	return fmt.Sprintf("static tool %q is not configured", translator.name)
 }
 
-// StaticNames lists every built-in tool, including the claude_code and
-// copilot_cli records, which no model is offered: they only record calls
-// Claude Code or the Copilot CLI ran (U21).
+// StaticNames lists every built-in tool, including the claude_code,
+// copilot_cli, and antigravity_cli records, which no model is offered: they
+// only record calls Claude Code, the Copilot CLI, or the Antigravity CLI ran (U21).
 func StaticNames() []string {
 	definitions := staticDefinitions()
-	names := make([]string, 0, len(definitions)+2)
+	names := make([]string, 0, len(definitions)+3)
 	for _, definition := range definitions {
 		names = append(names, definition.Tool.Name)
 	}
-	return append(names, ClaudeCodeName, CopilotCLIName)
+	return append(names, ClaudeCodeName, CopilotCLIName, AntigravityCLIName)
 }
 
 func staticDefinitions() []Definition {

@@ -97,3 +97,44 @@ func TestOfficialLoginCommands(t *testing.T) {
 		t.Fatal("arbitrary command accepted")
 	}
 }
+
+func TestLoginNotifiesOnlyOnSuccessfulCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"success", nil}, {"failure", context.Canceled}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, keys, out := newFake(), make(chan Key, 32), &screenObserver{}
+			done := make(chan error, 1)
+			called := make(chan string, 1)
+			var logins []string
+			go func() {
+				done <- Run(t.Context(), Config{Client: f, ID: "s", Keys: keys, Output: out, Theme: &Theme{Plain: true},
+					Login:   func(ctx context.Context, id string) error { called <- id; return tc.err },
+					OnLogin: func(id string) { logins = append(logins, id) },
+				})
+			}()
+			waitFor(t, func() bool { return strings.Contains(out.text(), "入力待ち") })
+			keys <- Key{Text: "/login"}
+			keys <- Key{Name: "enter"}
+			waitFor(t, func() bool { return strings.Contains(out.text(), "ログインと接続設定") })
+			keys <- Key{Name: "down"}
+			keys <- Key{Name: "enter"}
+			select {
+			case id := <-called:
+				if id != "claude" {
+					t.Fatalf("unexpected CLI id %s", id)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("login was not called", out.text())
+			}
+			keys <- Key{Name: "detach"}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if tc.err == nil && (len(logins) != 1 || logins[0] != "claude") || tc.err != nil && len(logins) != 0 {
+				t.Fatalf("unexpected login notifications: %v", logins)
+			}
+		})
+	}
+}

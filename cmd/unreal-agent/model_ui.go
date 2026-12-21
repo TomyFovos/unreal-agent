@@ -90,11 +90,13 @@ type modelUI struct {
 	claudeAgent *claudeCatalog
 	// copilotAgent reads the Copilot CLI route's catalog (U21, U32).
 	copilotAgent *copilotCatalog
-	codexRead    func(context.Context, bool) (modelcatalog.Catalog, error)
-	next         http.Handler
-	runtime      agentrunner.RuntimeConfig
-	templates    map[string]subagent.Template
-	policy       *permission.Policy
+	// agyAgent reads the Antigravity CLI's catalog from `agy models`.
+	agyAgent  *agyCatalog
+	codexRead func(context.Context, bool) (modelcatalog.Catalog, error)
+	next      http.Handler
+	runtime   agentrunner.RuntimeConfig
+	templates map[string]subagent.Template
+	policy    *permission.Policy
 
 	// openCodeGo reads the OpenCode Go model list when its key was stored.
 	openCodeGo    *openCodeGoCatalog

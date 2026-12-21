@@ -61,8 +61,9 @@ func (h *historyCopyIndex) apply(item sessionstore.Item) {
 	}
 }
 
-func (s *Session) indexHistoryItem(item sessionstore.Item) {
+func (s *Session) indexHistoryItem(item sessionstore.Item) llm.SubscriptionObservations {
 	h := &s.historyState
+	var delta llm.SubscriptionObservations
 	s.historyBackground = append(s.historyBackground, h.Background)
 	s.historyCopy.apply(item)
 	s.historyWorkBefore = append(s.historyWorkBefore, s.historyWorkCurrent)
@@ -102,7 +103,10 @@ func (s *Session) indexHistoryItem(item sessionstore.Item) {
 		switch d.Kind {
 		case sessionstore.HostActivity:
 			if d.Activity != nil {
-				h.SubscriptionUsage.Observe(*d.Activity, item.RecordedAt)
+				delta.Observe(*d.Activity, item.RecordedAt)
+				if len(delta) > 0 {
+					h.SubscriptionUsage.Merge(delta)
+				}
 				if d.Activity.Kind == llm.ActivityModelFailure {
 					h.WaitingForModel = false
 				}
@@ -148,7 +152,10 @@ func (s *Session) indexHistoryItem(item sessionstore.Item) {
 			}
 		}
 	case sessionstore.ModelResponse:
-		d.ObserveSubscriptionSuccess(&h.SubscriptionUsage, h.Selection, item.RecordedAt)
+		d.ObserveSubscriptionSuccess(&delta, h.Selection, item.RecordedAt)
+		if len(delta) > 0 {
+			h.SubscriptionUsage.Merge(delta)
+		}
 		addUsage(d.Response.Usage)
 		h.WaitingForModel = false
 		if completed {
@@ -180,6 +187,7 @@ func (s *Session) indexHistoryItem(item sessionstore.Item) {
 			}
 		}
 	}
+	return delta
 }
 
 // InspectBefore returns up to limit items strictly before before, in canonical

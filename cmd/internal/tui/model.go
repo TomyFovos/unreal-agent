@@ -496,7 +496,7 @@ func (m *Model) applyView(v host.View, removed []operation.ID) error {
 		if len(newEntries) > cap(s.Entries)-len(s.Entries) {
 			m.historySpace = nil
 		}
-		s.Entries = append(s.Entries, newEntries...)
+		s.Entries = appendEntries(s.Entries, newEntries...)
 		var dropped bool
 		if !s.LazyHistory {
 			s.Entries, dropped = boundEntries(s.Entries, transcriptDisplayEntries)

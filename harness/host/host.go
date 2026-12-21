@@ -80,6 +80,10 @@ type Config struct {
 	Build     Factory
 	// OnFailure observes the final cause for application-owned diagnostic logging.
 	OnFailure func(session.ID, error)
+	// OnSubscriptionUsage receives the allowance observations recorded by each
+	// newly appended canonical item, so a Host owner can share them across
+	// Sessions and folders. Restored history is never published.
+	OnSubscriptionUsage func(llm.SubscriptionObservations)
 	// PermissionMaximum opts in to ephemeral human-controlled modes. Options.Policy
 	// remains the read-only baseline; this reviewed upper bound is never a grant.
 	PermissionMaximum *permission.Policy
@@ -1167,7 +1171,7 @@ func (s *Session) rememberItem(item sessionstore.Item, notify bool) {
 func (s *Session) rememberOwnedItem(item sessionstore.Item, notify bool) {
 	s.cacheItem(item)
 	s.childReports.ObserveItem(item)
-	s.indexHistoryItem(item)
+	delta := s.indexHistoryItem(item)
 	s.childArchive.observeItem(item)
 	if s.lifecycle == "child" {
 		s.parentReply.observeItem(item)
@@ -1319,6 +1323,9 @@ func (s *Session) rememberOwnedItem(item sessionstore.Item, notify bool) {
 		s.wakeChildArchive()
 		projected := ProjectHistoryItem(item)
 		s.broadcast(Event{Kind: "item", Item: &projected, Records: s.itemReferences(item)})
+		if len(delta) > 0 && s.owner != nil && s.owner.config.OnSubscriptionUsage != nil {
+			s.owner.config.OnSubscriptionUsage(delta)
+		}
 	}
 }
 func (s *Session) configure(ctx context.Context, config jsontext.Value) error {

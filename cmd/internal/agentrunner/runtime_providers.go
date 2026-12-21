@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/unreallabsai/unreal-agent/harness/credential"
 	"github.com/unreallabsai/unreal-agent/harness/llm"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/modelcatalog"
@@ -24,6 +25,8 @@ type ProviderRuntime struct {
 	Claude *claudeagent.Config `json:",omitzero"`
 	// Copilot names the CLI the Copilot CLI route runs (U21, U32).
 	Copilot *copilotagent.Config `json:",omitzero"`
+	// Agy names the Antigravity CLI the agy route runs.
+	Agy *agyagent.Config `json:",omitzero"`
 }
 
 func (c RuntimeConfig) ProviderSupportsTools(id string) bool {
@@ -43,6 +46,9 @@ func (c RuntimeConfig) ProviderSupportsTools(id string) bool {
 	}
 	if p.Copilot != nil {
 		build.CopilotAgent = *p.Copilot
+	}
+	if p.Agy != nil {
+		build.AgyAgent = *p.Agy
 	}
 	return c.Providers.SupportsRuntimeTools(build)
 }
@@ -75,7 +81,7 @@ func (c RuntimeConfig) ProviderRuntime(id string) (ProviderRuntime, error) {
 		return b.Runtime, nil
 	}
 	if id == c.Identity.Provider.Provider {
-		return ProviderRuntime{Provider: c.Identity.Provider, ReasoningEffort: c.Identity.ReasoningEffort, Claude: c.Identity.Claude, Copilot: c.Identity.Copilot}, nil
+		return ProviderRuntime{Provider: c.Identity.Provider, ReasoningEffort: c.Identity.ReasoningEffort, Claude: c.Identity.Claude, Copilot: c.Identity.Copilot, Agy: c.Identity.Agy}, nil
 	}
 	p, ok := c.Backends[id]
 	if !ok {

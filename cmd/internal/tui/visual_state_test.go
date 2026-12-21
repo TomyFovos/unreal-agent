@@ -109,6 +109,48 @@ func TestToolVisualStateRequiresAwaitingAndMatchingApproval(t *testing.T) {
 	}
 }
 
+func TestDisplayToolExpandsAntigravityCLI(t *testing.T) {
+	for _, tc := range []struct{ name, target, wantName, wantTarget string }{
+		{"antigravity_cli", "run_command go test ./...", "run_command", "go test ./..."},
+		{"antigravity_cli", "view_file /path/x.go", "view_file", "/path/x.go"},
+		{"antigravity_cli", "  run_command  go  test  ", "run_command", "go  test"},
+		{"antigravity_cli", "run_command", "run_command", ""},
+		{"antigravity_cli", "", "antigravity_cli", ""},
+		{"antigravity_cli", "  ", "antigravity_cli", ""},
+	} {
+		name, target := displayTool(tc.name, tc.target)
+		if name != tc.wantName || target != tc.wantTarget {
+			t.Fatalf("displayTool(%q, %q) = (%q, %q)", tc.name, tc.target, name, target)
+		}
+	}
+}
+
+func TestToolChipsGroupsAntigravityCLICalls(t *testing.T) {
+	s := Snapshot{Connected: true}
+	u := UIState{Theme: Theme{Plain: true}}
+	l := makeLayout(120, 30)
+	e := Entry{Calls: []Receipt{
+		{Name: "antigravity_cli", Target: "run_command echo one", Status: operation.StatusCompleted},
+		{Name: "antigravity_cli", Target: "run_command echo two", Status: operation.StatusCompleted},
+		{Name: "antigravity_cli", Target: "run_command echo three", Status: operation.StatusCompleted},
+		{Name: "antigravity_cli", Target: "view_file /path/a.go", Status: operation.StatusCompleted},
+		{Name: "antigravity_cli", Target: "", Status: operation.StatusCompleted},
+		{Name: "antigravity_cli", Target: "", Status: operation.StatusCompleted},
+		{Name: "antigravity_cli", Target: "", Status: operation.StatusCompleted},
+	}}
+	var text strings.Builder
+	for _, row := range toolChips(e, s, u, l) {
+		text.WriteString(row.text.plain())
+		text.WriteByte('\n')
+	}
+	got := text.String()
+	for _, want := range []string{"run_command ×3", "view_file /path/a.go", "antigravity_cli ×3"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("toolChips missing %q in %q", want, got)
+		}
+	}
+}
+
 func TestDisplayToolExpandsClaudeCodeOnce(t *testing.T) {
 	for _, tc := range []struct{ name, target, wantName, wantTarget string }{
 		{"claude_code", "Bash go test ./...", "Bash", "go test ./..."},

@@ -436,6 +436,12 @@ func mainCardPulse(s Snapshot, main viewer.Row, rows []viewer.Row, now time.Time
 		switch {
 		case p.Mode == "compacting":
 			phase = "会話を圧縮中"
+		case p.Mode == llm.PhaseRunningTools:
+			if running, ok := runningToolsPhase(p.RunningTools); ok {
+				phase = running
+			} else {
+				phase = "考え中"
+			}
 		case p.Attempt >= 2 && p.Text == "":
 			phase = fmt.Sprintf("再試行中（%d回目）", p.Attempt)
 		case p.Mode == "streaming" && p.Text != "":

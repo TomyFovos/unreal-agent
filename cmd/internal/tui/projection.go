@@ -194,6 +194,26 @@ func updateToolScopes(entries []Entry, scopes *llm.ToolScopes) []Entry {
 	return kept
 }
 
+// appendEntries appends incoming entries to a projection list. A call-only
+// agent entry joins the previous call-bearing agent entry when both belong to
+// the same non-empty turn, keeping the call order.
+func appendEntries(entries []Entry, incoming ...Entry) []Entry {
+	for _, e := range incoming {
+		if n := len(entries); n > 0 && e.Role == "agent" && e.Text == "" && len(e.Calls) > 0 && e.TurnID != "" &&
+			entries[n-1].Role == "agent" && len(entries[n-1].Calls) > 0 && entries[n-1].TurnID == e.TurnID {
+			merged := entries[n-1]
+			merged.Calls = append(append([]Receipt(nil), merged.Calls...), e.Calls...)
+			if e.Sequence > merged.Sequence {
+				merged.Sequence = e.Sequence
+			}
+			entries[n-1] = merged
+			continue
+		}
+		entries = append(entries, e)
+	}
+	return entries
+}
+
 // The terminal retains a bounded page; older canonical data is loaded through
 // Reader, independently of Context Engine selection or the live model cursor.
 func boundEntries(entries []Entry, limit int) ([]Entry, bool) {

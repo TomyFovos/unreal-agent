@@ -18,7 +18,7 @@ import (
 // TestSubscriptionSummaryVersion records a fingerprint of those types and a
 // digest of a fixed tree's summaries for each version, and fails until both
 // are updated together.
-const subscriptionSummaryVersion = 2
+const subscriptionSummaryVersion = 3
 
 // subscriptionSummary is the JSON form of an archived child's node in the
 // descendant subscription projection: what merge reads from it. The provider

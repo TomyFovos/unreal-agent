@@ -140,18 +140,43 @@ func parseUsageReset(reset string, now time.Time) time.Time {
 	if err != nil {
 		return time.Time{}
 	}
+	clock = strings.ToLower(strings.TrimSpace(clock))
+	nearest := func(best, at time.Time) time.Time {
+		if best.IsZero() || at.Sub(now).Abs() < best.Sub(now).Abs() {
+			return at.UTC()
+		}
+		return best
+	}
+	// Formats with an explicit year already name their date; parse them as written.
+	for _, layout := range []string{"Jan 2, 2006, 3:04pm", "Jan 2, 2006, 3pm", "Jan 2, 2006 at 3:04pm", "Jan 2, 2006 at 3pm"} {
+		if at, err := time.ParseInLocation(layout, clock, loc); err == nil {
+			return at.UTC()
+		}
+	}
 	// Pick the nearest occurrence in the displayed timezone. A displayed
 	// minute can already have started, so do not treat it as next year's reset.
-	year := now.In(loc).Year()
-	var nearest time.Time
-	for _, y := range []int{year, year - 1, year + 1} {
-		value := fmt.Sprintf("%04d %s", y, strings.ToLower(clock))
-		for _, layout := range []string{"2006 Jan 2, 3:04pm", "2006 Jan 2, 3pm"} {
-			at, err := time.ParseInLocation(layout, value, loc)
-			if err == nil && (nearest.IsZero() || at.Sub(now).Abs() < nearest.Sub(now).Abs()) {
-				nearest = at.UTC()
+	local := now.In(loc)
+	var nearestAt time.Time
+	for _, y := range []int{local.Year(), local.Year() - 1, local.Year() + 1} {
+		value := fmt.Sprintf("%04d %s", y, clock)
+		for _, layout := range []string{"2006 Jan 2, 3:04pm", "2006 Jan 2, 3pm", "2006 Jan 2 at 3:04pm", "2006 Jan 2 at 3pm"} {
+			if at, err := time.ParseInLocation(layout, value, loc); err == nil {
+				nearestAt = nearest(nearestAt, at)
 			}
 		}
 	}
-	return nearest
+	if !nearestAt.IsZero() {
+		return nearestAt
+	}
+	// Time-only resets fall on today, yesterday or tomorrow in the displayed timezone.
+	for _, layout := range []string{"3:04pm", "3pm"} {
+		at, err := time.ParseInLocation(layout, clock, loc)
+		if err != nil {
+			continue
+		}
+		for _, day := range []int{-1, 0, 1} {
+			nearestAt = nearest(nearestAt, time.Date(local.Year(), local.Month(), local.Day()+day, at.Hour(), at.Minute(), 0, 0, loc))
+		}
+	}
+	return nearestAt
 }

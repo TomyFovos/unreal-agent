@@ -30,6 +30,12 @@ func TestSafeToolTargetSharedDisplayWhitelist(t *testing.T) {
 		{"claude_code", `{"tool":"Bash","input":{"command":"go test ./...\nprivate second","description":"Run tests"}}`, "Bash go test ./..."},
 		{"claude_code", `{"tool":"Bash","input":{"command":"PRIVATE_ENV=value-never-shown go test ./..."}}`, "Bash"},
 		{"claude_code", `{"tool":"WebFetch","input":{"url":"https://example.test/docs"}}`, "WebFetch https://example.test/docs"},
+		{"antigravity_cli", `{"tool":"run_command","input":{"CommandLine":"go test ./...\nsecond line"}}`, "run_command go test ./..."},
+		{"antigravity_cli", `{"tool":"view_file","input":{"Path":"/path/x.go"}}`, "view_file /path/x.go"},
+		{"antigravity_cli", `{"tool":"run_command","input":{"CommandLine":"ls","Path":"/ignored"}}`, "run_command ls"},
+		{"antigravity_cli", `{"tool":"run_command","input":{"CommandLine":"PRIVATE_ENV=value-never-shown go test ./..."}}`, "run_command"},
+		{"antigravity_cli", `{"tool":"run_command","input":{"CommandLine":"env PRIVATE_ENV=value-never-shown go test ./..."}}`, "run_command"},
+		{"antigravity_cli", `{"tool":"read_file","input":{"Path":"/captures/email=synthetic-private/out"}}`, "read_file /captures/[REDACTED]"},
 	} {
 		t.Run(tt.name+tt.want, func(t *testing.T) {
 			if got := SafeToolTarget(llm.ToolCall{Name: tt.name, Arguments: tt.args}); got != tt.want {

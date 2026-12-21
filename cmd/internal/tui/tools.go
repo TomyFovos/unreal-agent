@@ -260,6 +260,9 @@ func receiptChip(r Receipt, d viewer.Duration, s Snapshot, u UIState, width int,
 		}
 	}
 	limit := min(40, width)
+	if u.ToolDetails && r.Name != "SubagentStart" {
+		limit = width
+	}
 	if agent {
 		limit = width
 		if target != "" {
@@ -317,7 +320,7 @@ func toolChips(e Entry, s Snapshot, u UIState, l layout) []bodyLine {
 	for i, raw := range e.Calls {
 		r, d := currentReceipt(raw, s, u)
 		calls[i] = call{r, d}
-		if toolVisualState(r, s) == stateCompleted && r.Name != "SubagentStart" && !r.nativeAgent() {
+		if !u.ToolDetails && toolVisualState(r, s) == stateCompleted && r.Name != "SubagentStart" && !r.nativeAgent() {
 			name, _ := displayTool(r.Name, r.Target)
 			completed[name]++
 		}
@@ -336,14 +339,28 @@ func toolChips(e Entry, s Snapshot, u UIState, l layout) []bodyLine {
 	for _, c := range calls {
 		r := c.receipt
 		name, _ := displayTool(r.Name, r.Target)
-		if r.Name != "SubagentStart" && !r.nativeAgent() && toolVisualState(r, s) == stateCompleted && completed[name] >= 3 {
+		if !u.ToolDetails && r.Name != "SubagentStart" && !r.nativeAgent() && toolVisualState(r, s) == stateCompleted && completed[name] >= 3 {
 			if grouped[name] {
 				continue
 			}
 			grouped[name] = true
-			r.Name, r.Target = name, fmt.Sprintf("%s%d", u.Theme.symbol("×", "x"), completed[name])
+			suffix := fmt.Sprintf("%s%d", u.Theme.symbol("×", "x"), completed[name])
+			if name == "antigravity_cli" {
+				// A wrapper without an inner tool name keeps its count in the
+				// name so displayTool does not split the ×N marker as a tool.
+				r.Name, r.Target = name+" "+suffix, ""
+			} else {
+				r.Name, r.Target = name, suffix
+			}
 		}
 		chip, reason := receiptChip(r, c.elapsed, s, u, l.text, rows, marks)
+		if u.ToolDetails {
+			result = append(result, bodyLine{text: chip})
+			if reason != "" {
+				result = append(result, bodyLine{text: textLine(reason, visualStyle(dimColor))})
+			}
+			continue
+		}
 		if len(row) > 0 && row.width()+1+chip.width() > l.text {
 			flush()
 		}

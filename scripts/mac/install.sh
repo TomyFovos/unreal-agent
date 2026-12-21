@@ -68,6 +68,10 @@ fi
 previous=$(readlink "$opt/current" 2>/dev/null || true)
 ln -sfn "$rev7" "$opt/current"
 
+if ! "$opt/$rev7/unreal-agent" agy-hook install --if-present; then
+    printf 'warning: %s agy-hook install failed; continuing\n' "$rev7" >&2
+fi
+
 # When the installed version was already current, the set of versions to keep
 # has not changed, so pruning could only drop the real previous version.
 if [ "$previous" != "$rev7" ]; then

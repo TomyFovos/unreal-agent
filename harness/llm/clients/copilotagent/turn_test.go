@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -50,7 +51,7 @@ func TestRespondStreamsTextAndReportsUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []llm.Progress{{Attempt: 1, Delta: "Hel"}, {Attempt: 1, Delta: "lo."}}; !slices.Equal(deltas, want) {
+	if want := []llm.Progress{{Attempt: 1, Delta: "Hel"}, {Attempt: 1, Delta: "lo."}}; !reflect.DeepEqual(deltas, want) {
 		t.Fatalf("progress = %+v, want %+v", deltas, want)
 	}
 	want := []llm.Item{{ProviderID: "copilot/m2/1", Type: llm.ItemMessage, Data: llm.Message{Role: llm.RoleAssistant, Text: "Hello."}}}

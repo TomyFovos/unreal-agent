@@ -272,7 +272,24 @@ func (r ParentReader) watchSubscription(ctx context.Context, after host.Observat
 	}
 	return owner.WatchDescendantSubscriptionUsage(ctx, after, func(store *localfile.Store, changes func() (bool, []operation.Operation)) (func(context.Context) (llm.SubscriptionObservations, error), func()) {
 		tree := &subscriptionTree{parent: owner.ID, changes: changes, store: store, metrics: r.Host.ChildReadCacheMetrics(), byID: make(map[session.ID]*subscriptionNode)}
-		return tree.read, tree.release
+		shared := r.SharedSubscription
+		read := func(ctx context.Context) (llm.SubscriptionObservations, error) {
+			descendants, err := tree.read(ctx)
+			if err != nil || shared == nil {
+				return descendants, err
+			}
+			// Shared usage spans Sessions and folders. A shared read failure
+			// degrades to the descendant observations rather than failing the
+			// watch.
+			sharedUsage, sharedErr := shared()
+			if sharedErr != nil || len(sharedUsage) == 0 {
+				return descendants, nil
+			}
+			merged := descendants.Clone()
+			merged.Merge(sharedUsage)
+			return merged, nil
+		}
+		return read, tree.release
 	})
 }
 

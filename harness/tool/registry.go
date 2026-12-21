@@ -24,6 +24,10 @@ const (
 	// CopilotCLIName records a call the Copilot CLI ran itself, as
 	// ClaudeCodeName does for Claude Code.
 	CopilotCLIName = "copilot_cli"
+	// AntigravityCLIName records a call the Antigravity CLI ran itself. Like
+	// ClaudeCodeName it is a record-only name: it has no tool definition, is
+	// never offered to a model, and submits agy's reported result as a receipt.
+	AntigravityCLIName = "antigravity_cli"
 )
 
 type registry struct {
@@ -46,6 +50,7 @@ type StaticTranslators struct {
 	ViewImage                     Translator
 	ClaudeCode                    Translator
 	CopilotCLI                    Translator
+	AntigravityCLI                Translator
 }
 
 func NewRegistry(configured StaticTranslators, enabled ...string) Registry {
@@ -69,12 +74,16 @@ func NewRegistry(configured StaticTranslators, enabled ...string) Registry {
 	if configured.CopilotCLI == nil {
 		configured.CopilotCLI = unavailableTranslator{name: CopilotCLIName}
 	}
+	if configured.AntigravityCLI == nil {
+		configured.AntigravityCLI = unavailableTranslator{name: AntigravityCLIName}
+	}
 	current.staticTranslators = map[string]Translator{
-		BashName:       configured.Bash,
-		ViewImageName:  configured.ViewImage,
-		SkillUseName:   &skillUseTranslator{registry: current},
-		ClaudeCodeName: configured.ClaudeCode,
-		CopilotCLIName: configured.CopilotCLI,
+		BashName:           configured.Bash,
+		ViewImageName:      configured.ViewImage,
+		SkillUseName:       &skillUseTranslator{registry: current},
+		ClaudeCodeName:     configured.ClaudeCode,
+		CopilotCLIName:     configured.CopilotCLI,
+		AntigravityCLIName: configured.AntigravityCLI,
 	}
 	for name, translator := range map[string]Translator{ASTGrepName: configured.ASTGrep, ASTEditName: configured.ASTEdit, ReadName: configured.Read, WriteName: configured.Write, EditName: configured.Edit, GrepName: configured.Grep, GlobName: configured.Glob} {
 		if translator == nil {

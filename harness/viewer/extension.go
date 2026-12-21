@@ -115,6 +115,9 @@ type ExtensionHandler struct {
 	Directory      string
 	AnalysisRead   func(context.Context, *host.Session, time.Time, []Row, AnalysisView) (jsontext.Value, error)
 	AnalysisExport func(context.Context, *host.Session, time.Time, []Row) (jsontext.Value, error)
+	// SharedSubscription, when set, supplies allowance observations shared
+	// across Sessions and folders to watch_subscription callers.
+	SharedSubscription func() (llm.SubscriptionObservations, error)
 }
 
 // NewExtensionHandler shares immutable read projections across the scoped
@@ -219,7 +222,7 @@ func (h ExtensionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			out.Analysis = report
 		case "watch_subscription":
-			reader := ParentReader{Host: h.Host, ParentID: q.ParentID}
+			reader := ParentReader{Host: h.Host, ParentID: q.ParentID, SharedSubscription: h.SharedSubscription}
 			var version, after host.ObservationVersion
 			if q.SubscriptionAfter != nil {
 				after = *q.SubscriptionAfter

@@ -17,6 +17,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/cmd/internal/agentrunner"
 	"github.com/unreallabsai/unreal-agent/harness/credential"
 	"github.com/unreallabsai/unreal-agent/harness/host/gateway"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/openaicodex"
@@ -148,6 +149,13 @@ func initialCatalogModel(c modelcatalog.Catalog, id string) (modelcatalog.Model,
 // credentials is the managed store OpenCode Go's key is read from; empty skips
 // OpenCode Go.
 func registerNormalProviders(ctx context.Context, config serveConfiguration, codexFile, credentials string, getenv func(string) string) (serveConfiguration, error) {
+	return registerProviders(ctx, config, codexFile, credentials, getenv,
+		"openai-codex", claudeagent.ProviderID, opencodego.ProviderID, copilotagent.ProviderID, agyagent.ProviderID)
+}
+
+// Only discover the routes in this caller's contract. Explicit API profiles
+// still come from the launcher, independently of optional CLI discovery.
+func registerProviders(ctx context.Context, config serveConfiguration, codexFile, credentials string, getenv func(string) string, discoverIDs ...string) (serveConfiguration, error) {
 	discover := true
 	if config.Launcher != nil {
 		if config.Launcher.Version != 1 {
@@ -176,7 +184,7 @@ func registerNormalProviders(ctx context.Context, config serveConfiguration, cod
 	// Fixed traversal only controls registration order, never initial selection.
 	// Claude is the Claude Code route (U21); the older claude-code route is
 	// no longer discovered.
-	for _, id := range []string{"openai-codex", claudeagent.ProviderID, opencodego.ProviderID, copilotagent.ProviderID} {
+	for _, id := range discoverIDs {
 		if buildfeatures.Disabled(id) {
 			continue
 		}
@@ -214,6 +222,8 @@ func registerNormalProviders(ctx context.Context, config serveConfiguration, cod
 			// so the other routes' status shapes stay as they were, and a
 			// recorded route keeps the row it already gets (U15, U21, U32).
 			continue
+		} else if id == agyagent.ProviderID {
+			p, err = discoverAgyAgent(ctx, config, getenv)
 		} else {
 			p, err = discoverClaudeAgent(ctx, config, getenv)
 		}
@@ -224,6 +234,14 @@ func registerNormalProviders(ctx context.Context, config serveConfiguration, cod
 			config.Providers[id] = p
 			config.providerStatuses = append(config.providerStatuses, modelcatalog.Provider{ID: id, Name: modelcatalog.ProviderName(id), Availability: "available"})
 		} else {
+			if id == agyagent.ProviderID {
+				// Not installed: /model and the first-run preflight stay exactly as
+				// they were until the CLI exists. An installed but signed-out CLI is
+				// still shown with its reason below.
+				if _, missing := agyBinary(config, getenv); missing != nil {
+					continue
+				}
+			}
 			config.providerDiagnostics = append(config.providerDiagnostics, id+": "+gateway.SafeReason(err.Error()))
 			reason := providerFailureReason(err, id == "openai-codex" && config.Launcher != nil && config.Launcher.CodexDockerSandboxOAuth)
 			if id == "openai-codex" && !codexCLIExists(getenv) && (reason == modelcatalog.AuthRequired || reason == modelcatalog.CatalogUnavailable) {
@@ -282,13 +300,17 @@ func bootstrapRuntime(ctx context.Context, o launchOptions, choose initialProvid
 		return config, err
 	}
 	if id == "" {
-		if len(ids) == 0 {
+		// Antigravity is never an automatic first choice: /model offers it once
+		// the CLI is signed in, and an explicit UNREAL_HARNESS_LLM_PROVIDER still
+		// selects it. An agy-only machine therefore starts on login as before.
+		candidates := slices.DeleteFunc(slices.Clone(ids), func(candidate string) bool { return candidate == agyagent.ProviderID })
+		if len(candidates) == 0 {
 			id = loginProvider
 			config.Providers[id] = loginRuntime()
-		} else if len(ids) == 1 {
-			id = ids[0]
+		} else if len(candidates) == 1 {
+			id = candidates[0]
 		} else {
-			id, err = choose(ids)
+			id, err = choose(candidates)
 			if err != nil {
 				return config, err
 			}
@@ -314,6 +336,8 @@ func bootstrapRuntime(ctx context.Context, o launchOptions, choose initialProvid
 			catalog, err = codexCatalogReader(path, isDockerSandboxCodex(p.Provider.Auth), getenv)(ctx, false)
 		} else if id == opencodego.ProviderID {
 			catalog = readOpenCodeGoModels(ctx)
+		} else if id == agyagent.ProviderID {
+			catalog, err = agyagent.Discover(ctx, p.Agy.Binary, nil)
 		}
 		m, e := initialCatalogModel(catalog, requested)
 		if err != nil || e != nil {
@@ -325,7 +349,7 @@ func bootstrapRuntime(ctx context.Context, o launchOptions, choose initialProvid
 	if err != nil {
 		return config, err
 	}
-	config.Runtime = agentrunner.RuntimeIdentity{Version: 1, Provider: p.Provider, Profile: profile.Default(), Workspace: workspace, SystemPrompt: "Help with this workspace. Use observed evidence, respect the configured permissions, and report uncertainty explicitly.", ReasoningEffort: p.ReasoningEffort, Claude: p.Claude, Copilot: p.Copilot}
+	config.Runtime = agentrunner.RuntimeIdentity{Version: 1, Provider: p.Provider, Profile: profile.Default(), Workspace: workspace, SystemPrompt: "Help with this workspace. Use observed evidence, respect the configured permissions, and report uncertainty explicitly.", ReasoningEffort: p.ReasoningEffort, Claude: p.Claude, Copilot: p.Copilot, Agy: p.Agy}
 	delete(config.Providers, id)
 	// The conservative normal profile permits only native workspace inspection.
 	// No shell sandbox is supplied by the existing permission engine.
@@ -454,7 +478,7 @@ func normalRediscovery(config serveConfiguration, codexFile string, keyStore fun
 		for id, runtime := range fresh.Providers {
 			// Refresh health/catalogs without changing a recorded binding.
 			if id == config.Runtime.Provider.Provider {
-				runtime = agentrunner.ProviderRuntime{Provider: config.Runtime.Provider, ReasoningEffort: config.Runtime.ReasoningEffort, Claude: config.Runtime.Claude, Copilot: config.Runtime.Copilot}
+				runtime = agentrunner.ProviderRuntime{Provider: config.Runtime.Provider, ReasoningEffort: config.Runtime.ReasoningEffort, Claude: config.Runtime.Claude, Copilot: config.Runtime.Copilot, Agy: config.Runtime.Agy}
 			} else if configured, ok := config.Providers[id]; ok {
 				runtime = configured
 			} else if registered, ok := live.Lookup(id); ok {
@@ -466,6 +490,9 @@ func normalRediscovery(config serveConfiguration, codexFile string, keyStore fun
 				b.Catalog, b.Check = catalog.read, catalog.check
 			} else if id == copilotagent.ProviderID {
 				catalog := &copilotCatalog{binary: runtime.Copilot.Binary}
+				b.Catalog, b.Check = catalog.read, catalog.check
+			} else if id == agyagent.ProviderID {
+				catalog := &agyCatalog{binary: runtime.Agy.Binary}
 				b.Catalog, b.Check = catalog.read, catalog.check
 			} else if id == "openai-codex" {
 				path, err := externalCodexAuthFile(codexFile, getenv)

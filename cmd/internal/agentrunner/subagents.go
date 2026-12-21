@@ -169,7 +169,7 @@ func NewChildFactory(base RuntimeConfig, configure func(subagent.ChildConfig, *R
 		// A parent with permission modes makes this child follow its mode: the
 		// template's Policy is the ceiling, its Baseline what Read Only and
 		// Ask allow without approval. Otherwise Policy is fixed.
-		hostConfig := host.Config{Directory: c.SessionDirectory, Build: func(ctx context.Context, id session.ID) (host.Runtime, error) {
+		hostConfig := host.Config{Directory: c.SessionDirectory, OnSubscriptionUsage: runtime.OnSubscriptionUsage, Build: func(ctx context.Context, id session.ID) (host.Runtime, error) {
 			built, err := factory(ctx, id)
 			if err == nil {
 				owner, _ := host.SessionFromContext(ctx)
@@ -245,12 +245,12 @@ func NewChildFactory(base RuntimeConfig, configure func(subagent.ChildConfig, *R
 	}
 }
 
-// WithCLIRecords permits receipts for tool calls the Claude Code route and the
-// Copilot CLI route already handled through their own permission hooks. Neither
-// record tool is offered to a model, so this grants no execution.
+// WithCLIRecords permits receipts for tool calls the Claude Code, Copilot CLI,
+// and Antigravity CLI routes already handled through their own permission hooks.
+// None of these record tools are offered to a model, so this grants no execution.
 func WithCLIRecords(c permission.Config) permission.Config {
 	c.Tools = slices.Clone(c.Tools)
-	for _, name := range []string{tool.ClaudeCodeName, tool.CopilotCLIName} {
+	for _, name := range []string{tool.ClaudeCodeName, tool.CopilotCLIName, tool.AntigravityCLIName} {
 		if !slices.Contains(c.Tools, name) {
 			c.Tools = append(c.Tools, name)
 		}

@@ -360,7 +360,7 @@ func helpSheet(t Theme, short bool) *Sheet {
 	keys := []string{"操作     " + t.symbol("⏎", "enter") + " または Ctrl+Enter 送信  " + t.symbol("⇥", "tab") + " 補完  " + t.symbol("↑↓", "up/down") + " 選択  PgUp/PgDn スクロール",
 		"改行     Shift/Alt+Enter または \\ の後に Enter",
 		"編集     ^A 全選択  文字入力・貼り付けで置換  Backspace/Delete 削除  Esc/矢印で選択解除  Home 先頭",
-		"操作     ^C 応答待ちを取り消し（待機中以外はセッションを停止）  ^D 切り離し"}
+		"操作     ^C 応答待ちを取り消し（待機中以外はセッションを停止）  ^D 切り離し  ^O tool details"}
 	var lines []string
 	if short {
 		lines = append(lines, keys...)

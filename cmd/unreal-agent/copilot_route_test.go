@@ -383,7 +383,9 @@ func TestCopilotIsNotAnInitialProvider(t *testing.T) {
 func TestCopilotIsDiscoveredBesideTheServingHost(t *testing.T) {
 	f := testcopilot.New(t)
 	t.Setenv("UNREAL_TESTCOPILOT_DIR", f.Directory)
-	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Isolate PATH from host-installed CLIs (such as agy) while keeping
+	// standard shell tools available for test stubs.
+	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+"/usr/bin:/bin")
 	quiet := t.TempDir()
 	o, err := parseLaunchOptions([]string{"--bootstrap-claude-binary", filepath.Join(quiet, "no-claude"), "--bootstrap-codex-disabled"}, io.Discard, os.Getenv)
 	if err != nil {
@@ -448,7 +450,9 @@ func TestCopilotBackgroundSearchRequiresSignIn(t *testing.T) {
 	f := testcopilot.New(t)
 	t.Setenv("UNREAL_TESTCOPILOT_DIR", f.Directory)
 	f.Set(t, testcopilot.Config{SignedOut: true})
-	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Isolate PATH from host-installed CLIs (such as agy) while keeping
+	// standard shell tools available for test stubs.
+	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+"/usr/bin:/bin")
 	live := &agentrunner.DiscoveredBackends{}
 	var diagnostics credentialOutput
 	if wait := discoverCopilotInBackground(t.Context(), serveConfiguration{}, live, os.Getenv, &diagnostics); wait != nil {
@@ -492,7 +496,9 @@ func TestCopilotBackgroundSearchRequiresSignIn(t *testing.T) {
 func TestCopilotBackgroundRegistrationServesChildStarts(t *testing.T) {
 	f := testcopilot.New(t)
 	t.Setenv("UNREAL_TESTCOPILOT_DIR", f.Directory)
-	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Isolate PATH from host-installed CLIs (such as agy) while keeping
+	// standard shell tools available for test stubs.
+	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+"/usr/bin:/bin")
 	live := &agentrunner.DiscoveredBackends{}
 	wait := discoverCopilotInBackground(t.Context(), serveConfiguration{}, live, os.Getenv, io.Discard)
 	if wait == nil {
@@ -518,7 +524,9 @@ func TestCopilotBackgroundRegistrationServesChildStarts(t *testing.T) {
 func TestCopilotBackgroundSearchStopsWithTheHost(t *testing.T) {
 	f := testcopilot.New(t)
 	t.Setenv("UNREAL_TESTCOPILOT_DIR", f.Directory)
-	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Isolate PATH from host-installed CLIs (such as agy) while keeping
+	// standard shell tools available for test stubs.
+	t.Setenv("PATH", f.Directory+string(os.PathListSeparator)+"/usr/bin:/bin")
 	// A CLI that is slow to answer keeps the search inside the CLI's own
 	// start, so stopping the Host has to close it rather than wait for it.
 	f.Set(t, testcopilot.Config{DelayMS: 300})

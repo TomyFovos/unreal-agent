@@ -35,15 +35,16 @@ func (translator *fixedTranslator) TranslateResult(
 	return translator.result, nil
 }
 
-// The claude_code and copilot_cli records are listed with the static tools but
-// never offered to a model, and resolve in history only when configured.
+// The claude_code, copilot_cli, and antigravity_cli records are listed with the
+// static tools but never offered to a model, and resolve in history only when
+// configured.
 func TestRecordToolsAreListedNotOffered(t *testing.T) {
 	names := StaticNames()
-	if len(names) < 2 || names[len(names)-2] != ClaudeCodeName || names[len(names)-1] != CopilotCLIName {
+	if len(names) < 3 || names[len(names)-3] != ClaudeCodeName || names[len(names)-2] != CopilotCLIName || names[len(names)-1] != AntigravityCLIName {
 		t.Fatalf("static names end with %v", names)
 	}
 	for _, definition := range NewRegistry(StaticTranslators{}, names...).StaticDefinitions() {
-		if definition.Tool.Name == ClaudeCodeName || definition.Tool.Name == CopilotCLIName {
+		if definition.Tool.Name == ClaudeCodeName || definition.Tool.Name == CopilotCLIName || definition.Tool.Name == AntigravityCLIName {
 			t.Fatalf("record tool %s is offered to a model", definition.Tool.Name)
 		}
 	}

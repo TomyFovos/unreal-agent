@@ -66,7 +66,9 @@ The bottom bar holds the last completed reply while the next answer streams or r
 - **Speed (`速度`)** divides measured output tokens by measured generation time in seconds. A `~` prefix indicates client-clock timing. Tool execution and approval waits are excluded. The bars show up to eight completed replies.
 - **Context (`コンテキスト`)** shows input tokens for the final model request and the model window if known, for example `394k/1m`.
 
-Use **`/usage`** for remaining subscription allowances observed across the Session tree, including archived children, and today's charges and hourly spending rate where reported. Use `PgUp` and `PgDn` to page through the panel and `Esc` to close. Open **Subscription usage** in `/analyze` for reset and observation times. Keyboard shortcuts are available through `/help` while composing.
+Use **`/usage`** for remaining subscription allowances observed across the Session tree, including archived children and live subscription observations shared through `subscription-usage.json` in the shared state directory, and today's charges and hourly spending rate where reported. Per-Session token usage stays isolated to the Session tree. Use `PgUp` and `PgDn` to page through the panel and `Esc` to close. Open **Subscription usage** in `/analyze` for reset and observation times. Keyboard shortcuts are available through `/help` while composing.
+
+After signing in again to ChatGPT, Claude or GitHub Copilot through `/login`, the allowance for that provider appears on the next observation. Past Session token counts remain intact. If you change accounts outside Unreal, check the observation time.
 
 ---
 
@@ -129,6 +131,7 @@ Each call shares one `max_bytes` allowance across its results. The default is 16
 | `Home` / `End` | Move to start / end of input (or top / bottom of chat when input is empty) |
 | `Page Up` / `Page Down` | Scroll conversation or Orchestration cards |
 | `Ctrl+D` | Detach from TUI (Session keeps running in the background) |
+| `Ctrl+O` | Toggle per-line tool call details in the conversation |
 | `Ctrl+C` | Cancel pending submission wait; otherwise stop the Session |
 
 ### Pasting and File Drop

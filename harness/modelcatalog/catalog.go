@@ -173,6 +173,8 @@ func ProviderName(id string) string {
 		return "Claude（サブスク）"
 	case "opencode-go":
 		return "OpenCode Go"
+	case "antigravity":
+		return "Antigravity CLI"
 	default:
 		return id
 	}

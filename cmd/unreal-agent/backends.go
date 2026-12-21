@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/unreallabsai/unreal-agent/cmd/internal/agentrunner"
 	"github.com/unreallabsai/unreal-agent/harness/credential"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/opencodego"
@@ -20,7 +21,7 @@ func registeredProviders(initial agentrunner.RuntimeIdentity, extra map[string]a
 		models := []provider.Model{p.Provider.Model}
 		catalog[p.Provider.Provider] = models
 	}
-	add(agentrunner.ProviderRuntime{Provider: initial.Provider, ReasoningEffort: initial.ReasoningEffort, Claude: initial.Claude, Copilot: initial.Copilot})
+	add(agentrunner.ProviderRuntime{Provider: initial.Provider, ReasoningEffort: initial.ReasoningEffort, Claude: initial.Claude, Copilot: initial.Copilot, Agy: initial.Agy})
 	for id, p := range extra {
 		if id == initial.Provider.Provider || id != p.Provider.Provider {
 			return nil, errors.New("invalid provider registration")
@@ -54,6 +55,8 @@ func (h modelUI) catalog(ctx context.Context, id string, refresh bool) (modelcat
 		catalog, err = h.claudeAgent.read(ctx, refresh)
 	} else if id == copilotagent.ProviderID && h.copilotAgent != nil {
 		catalog, err = h.copilotAgent.read(ctx, refresh)
+	} else if id == agyagent.ProviderID && h.agyAgent != nil {
+		catalog, err = h.agyAgent.read(ctx, refresh)
 	} else if id == "openai-codex" && h.codexRead != nil {
 		catalog, err = h.codexRead(ctx, refresh)
 	} else if id == opencodego.ProviderID && h.openCodeGo != nil {
@@ -146,9 +149,11 @@ func (h modelUI) providers(ctx context.Context) []modelcatalog.Provider {
 			}
 			var ca *claudeagent.Error
 			var pa *copilotagent.Error
+			var aa *agyagent.Error
 			var ae *credential.Error
 			if errors.As(e, &ca) && ca.Code == "external_reauth_required" ||
 				errors.As(e, &pa) && pa.Code == "external_reauth_required" ||
+				errors.As(e, &aa) && aa.Code == "external_reauth_required" ||
 				errors.As(e, &ae) && ae.Code == "external_reauth_required" {
 				availability = "auth required"
 			}

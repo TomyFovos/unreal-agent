@@ -8,6 +8,11 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/llm"
 )
 
+// A CLI tool updates the activity label while the same draft stays visible.
+func draftPhase(p *host.Progress) bool {
+	return p != nil && (p.Mode == "streaming" || p.Mode == llm.PhaseRunningTools)
+}
+
 func modelWaitText(p *host.Progress) string {
 	if p == nil || p.Done {
 		return ""
@@ -64,6 +69,23 @@ func backgroundActive(s Snapshot, u UIState) bool {
 		(backgroundTurn(s) && mainBusy(s) || !mainBusy(s) && workingChildren(s, u) > 0)
 }
 
+// runningToolsPhase names the CLI's own running tools for the pulse and the
+// main card, matching the wording used for Unreal Operations.
+func runningToolsPhase(names []string) (string, bool) {
+	switch len(names) {
+	case 0:
+		return "", false
+	case 1:
+		name := safeCardText(names[0])
+		if name == "" {
+			name = "ツール"
+		}
+		return name + " 実行中", true
+	default:
+		return fmt.Sprintf("ツール%d件 実行中", len(names)), true
+	}
+}
+
 func pulse(s Snapshot, u UIState, l layout) line {
 	if !s.Connected || !s.Running || runtime(s) == "failed" {
 		return nil
@@ -79,6 +101,12 @@ func pulse(s Snapshot, u UIState, l layout) line {
 		switch {
 		case p.Mode == "compacting":
 			phase = "会話を圧縮中"
+		case p.Mode == llm.PhaseRunningTools:
+			if running, ok := runningToolsPhase(p.RunningTools); ok {
+				phase = running
+			} else {
+				phase = "考え中"
+			}
 		case p.Attempt >= 2 && p.Text == "":
 			phase = fmt.Sprintf("再試行中（%d回目）", p.Attempt)
 		case p.Mode == "streaming" && p.Text != "":

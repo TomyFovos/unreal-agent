@@ -1,7 +1,7 @@
-// Package observed records tool calls that a CLI ran itself: Claude Code (U21)
-// or the Copilot CLI. Unreal never executes them. The result the CLI reported
-// becomes a value Operation, so the call has a canonical receipt like every
-// other tool call.
+// Package observed records tool calls that a CLI ran itself: Claude Code (U21),
+// the Copilot CLI, or the Antigravity CLI. Unreal never executes them. The result
+// the CLI reported becomes a value Operation, so the call has a canonical receipt
+// like every other tool call.
 package observed
 
 import (
@@ -77,12 +77,12 @@ type Translator struct {
 func New(results *Results) *Translator { return NewFor(results, "Claude Code", tool.ClaudeCodeName) }
 
 // NewFor records the calls of the CLI named cli as the record tool name, such
-// as "Copilot CLI" and tool.CopilotCLIName.
+// as "Copilot CLI" and tool.CopilotCLIName or "Antigravity CLI" and tool.AntigravityCLIName.
 func NewFor(results *Results, cli, name string) *Translator {
 	return &Translator{results: results, cli: cli, name: name}
 }
 
-func (t *Translator) Translate(ctx tool.Context, call llm.ToolCall) tool.CallStatus {
+func (t Translator) Translate(ctx tool.Context, call llm.ToolCall) tool.CallStatus {
 	var arguments Arguments
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil || arguments.Tool == "" {
 		return tool.CallStatus{Error: t.name + " call has no tool name"}
@@ -117,7 +117,7 @@ func (t *Translator) Translate(ctx tool.Context, call llm.ToolCall) tool.CallSta
 	return tool.CallStatus{WaitingFor: []operation.ID{ctx.Submit(spec)}}
 }
 
-func (t *Translator) TranslateResult(callID string, status tool.CallStatus, operations []operation.Operation) (llm.ToolResult, error) {
+func (t Translator) TranslateResult(callID string, status tool.CallStatus, operations []operation.Operation) (llm.ToolResult, error) {
 	text := func(value string) llm.ToolResult {
 		return llm.ToolResult{CallID: callID, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: value}}}
 	}
@@ -138,7 +138,7 @@ func (t *Translator) TranslateResult(callID string, status tool.CallStatus, oper
 	return text(content), nil
 }
 
-func (t *Translator) ResultFailed(status tool.CallStatus, operations []operation.Operation) bool {
+func (t Translator) ResultFailed(status tool.CallStatus, operations []operation.Operation) bool {
 	if status.Error != "" || len(operations) != 1 {
 		return true
 	}

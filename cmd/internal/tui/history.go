@@ -94,11 +94,11 @@ func loadTranscriptPage(ctx context.Context, r Reader, id session.ID, boundary, 
 		}
 		if older {
 			p.Last = item.Sequence
-			p.Entries = append(p.Entries, entries...)
+			p.Entries = appendEntries(p.Entries, entries...)
 			p.Entries, _ = boundEntries(p.Entries, 256)
 			return true
 		}
-		candidate := append(append([]Entry(nil), p.Entries...), entries...)
+		candidate := appendEntries(append([]Entry(nil), p.Entries...), entries...)
 		bounded, dropped := boundEntries(candidate, 256)
 		if dropped && len(p.Entries) > 0 {
 			return false
@@ -344,7 +344,7 @@ func (m *Model) loadOlder(ctx context.Context, r BackwardReader, epoch uint64) e
 		if status, ok := item.Data.(sessionstore.ToolCallStatus); ok {
 			updateReceipts(entries, status, item.RecordedAt)
 		}
-		entries = append(entries, projectEntries(item, &m.toolScopes)...)
+		entries = appendEntries(entries, projectEntries(item, &m.toolScopes)...)
 	}
 	applyHistoryReceipts(entries, v.HistoryReceipts)
 	if v.Generation == generation {

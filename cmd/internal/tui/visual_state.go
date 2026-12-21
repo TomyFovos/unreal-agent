@@ -163,13 +163,17 @@ func (s visualState) ended() bool {
 	return s == stateCompleted || s == stateFailed || s == stateCanceled || s == stateEnded
 }
 
-// displayTool expands the official Claude Code wrapper once for all future
-// chips, pulse and cards. Keep the remaining target (including command spacing).
+// displayTool expands the official Claude Code and Antigravity CLI wrappers
+// once for all future chips, pulse and cards. Keep the remaining target
+// (including command spacing).
 func displayTool(name, target string) (string, string) {
-	if name != "claude_code" {
+	if name != "claude_code" && name != "antigravity_cli" {
 		return name, target
 	}
 	target = strings.TrimSpace(target)
+	if name == "antigravity_cli" && target == "" {
+		return name, ""
+	}
 	if i := strings.IndexFunc(target, unicode.IsSpace); i >= 0 {
 		return target[:i], strings.TrimSpace(target[i:])
 	}

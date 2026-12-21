@@ -108,6 +108,18 @@ func codexServeConfiguration(workspace, endpoint string) serveConfiguration {
 func startInteractiveHost(t *testing.T, config serveConfiguration, options ...string) (*gateway.Client, string, *credentialOutput) {
 	t.Helper()
 	dir := privateCLIDirectory(t)
+	for _, option := range options {
+		if option == "--normal-runtime" {
+			// Normal discovery would otherwise run the operator's own CLIs. Keep
+			// the Antigravity route to a signed-out stub so a fixture neither
+			// waits on the machine's real CLI nor reaches its Google account.
+			stub := filepath.Join(dir, "agy")
+			if err := os.WriteFile(stub, []byte("#!/bin/sh\necho 'Please sign in to view available models.' >&2\nexit 1\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
+	}
 	data, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)

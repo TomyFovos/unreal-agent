@@ -247,7 +247,7 @@ func controlKey(r rune) (Key, bool) {
 	if r == 10 {
 		return Key{Name: "enter"}, true
 	}
-	name := map[rune]string{1: "selectall", 3: "cancel", 4: "detach", 9: "tab", 13: "enter", 27: "escape", 127: "backspace", 8: "backspace"}[r]
+	name := map[rune]string{1: "selectall", 3: "cancel", 4: "detach", 9: "tab", 13: "enter", 15: "tooldetails", 27: "escape", 127: "backspace", 8: "backspace"}[r]
 	return Key{Name: name}, name != ""
 }
 

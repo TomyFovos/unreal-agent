@@ -490,3 +490,72 @@ func TestSubscriptionFooterWidthAndReset(t *testing.T) {
 func usagePanelText(s Snapshot, u UIState, l layout) line {
 	return textLine(strings.Join(usageSheet(s, u, l.main, 0).Lines, " "), normal)
 }
+
+func TestSubscriptionResetsAtLessFiveHourExpiresAfterPeriod(t *testing.T) {
+	now := time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC)
+	percentAt := now.Add(-10 * time.Minute)
+	expiry := percentAt.Add(5 * time.Hour)
+	s := Snapshot{SubscriptionUsage: llm.SubscriptionObservations{{
+		Provider: "claude", ObservedAt: now, PercentObservedAt: percentAt,
+		SubscriptionUsage: llm.SubscriptionUsage{Window: "five_hour", Status: "allowed", UsedPercent: new(20.0), PercentFromClaudeUsage: true},
+	}}}
+	u := UIState{Now: now, Theme: Theme{Plain: true}}
+	panel := func() string { return usagePanelText(s, u, makeLayout(160, 40)).plain() }
+	if got := panel(); !strings.Contains(got, "Claude 5h 残り80%") {
+		t.Fatalf("current window missing from /usage: %q", got)
+	}
+	u.Now = expiry.Add(-time.Second)
+	if got := panel(); !strings.Contains(got, "Claude 5h 残り80%") {
+		t.Fatalf("window expired before its period elapsed: %q", got)
+	}
+	u.Now = expiry
+	if got := panel(); strings.Contains(got, "5h 残り80%") || strings.Contains(got, "Claude 5h") {
+		t.Fatalf("/usage kept the window after its period: %q", got)
+	}
+	var fiveHour analysis.SubscriptionWindow
+	for _, w := range analysis.SubscriptionWindows(s.SubscriptionUsage, expiry) {
+		if w.Provider == "claude" && w.Window == "five_hour" {
+			fiveHour = w
+		}
+	}
+	if fiveHour.State != "reset_since" || fiveHour.UsedPercent != nil || !fiveHour.ResetsAt.IsZero() {
+		t.Fatalf("expected reset_since without a percent: %+v", fiveHour)
+	}
+	report := analysis.Report{At: expiry, SubscriptionUsage: []analysis.SubscriptionWindow{fiveHour}}
+	if text := analysisText(report, analysis.SubscriptionUsageView, 120, false); !strings.Contains(text, "Claude 5h") || !strings.Contains(text, "reset passed") {
+		t.Fatalf("/analyze dropped the reset state: %q", text)
+	}
+}
+
+func TestNextRenderSchedulesUsagePanelPeriodExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC)
+	s := statsFixture("claude")
+	s.Version = 1
+	s.SubscriptionUsage.Observe(llm.ActivityRecord{Kind: llm.ActivitySubscriptionUsage, Provider: "claude", Subscription: []llm.SubscriptionUsage{
+		{Window: "five_hour", Status: "allowed", UsedPercent: new(20.0)},
+	}}, now)
+	u := UIState{Now: now, Theme: Theme{Plain: true, Still: true}, Viewer: viewer.PanelSnapshot{Version: 1}, cache: &bodyCache{}}
+	if deadline := nextRender(s, u, ViewChat); !deadline.IsZero() {
+		t.Fatalf("hidden allowances woke idle display: %v", deadline)
+	}
+	u.Sheet = &Sheet{usage: true}
+	if deadline := nextRender(s, u, ViewChat); !deadline.Equal(now.Add(5 * time.Hour)) {
+		t.Fatalf("usage panel did not schedule the period expiry: %v", deadline)
+	}
+	// A percentage invalidated by a status event still schedules its window's
+	// period expiry even when no reset time was reported.
+	invalidatedAt := now.Add(9 * time.Hour)
+	u.Viewer.SubscriptionUsage.Observe(llm.ActivityRecord{Kind: llm.ActivitySubscriptionUsage, Provider: "claude", Subscription: []llm.SubscriptionUsage{
+		{Window: "five_hour", Status: "allowed", UsedPercent: new(20.0)},
+	}}, invalidatedAt)
+	u.Viewer.SubscriptionUsage.Observe(llm.ActivityRecord{Kind: llm.ActivitySubscriptionUsage, Provider: "claude", Subscription: []llm.SubscriptionUsage{
+		{Window: "five_hour", Status: "allowed"},
+	}}, invalidatedAt.Add(time.Minute))
+	u.Now = invalidatedAt.Add(time.Minute)
+	if got := u.Viewer.SubscriptionUsage; len(got) != 1 || got[0].UsedPercent != nil || got[0].PercentInvalidatedAt.IsZero() || !got[0].ResetsAt.IsZero() {
+		t.Fatalf("fixture did not invalidate the percent without a reset: %+v", got)
+	}
+	if deadline := nextRender(s, u, ViewChat); !deadline.Equal(invalidatedAt.Add(time.Minute + 5*time.Hour)) {
+		t.Fatalf("invalidated observation did not schedule its period expiry: %v", deadline)
+	}
+}

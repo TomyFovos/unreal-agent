@@ -47,6 +47,8 @@ type turn struct {
 	refused          map[string]bool            // shell calls Claude Code itself refused
 	denied           map[string]bool            // calls Unreal itself denied
 	reported         map[string]observed.Result // tool results the model read
+	runningIDs       []string                   // main-agent tool_use calls awaiting tool_result, in start order
+	runningNames     map[string]string
 	seq              int
 	failure          error
 	batchInputTokens int64 // latest main-call input, independent of total turn usage
@@ -91,7 +93,7 @@ type stepStats struct {
 }
 
 func newTurn(ctx context.Context, cancel context.CancelFunc, opt llm.RequestOptions, out *writer, results *observed.Results, a *approver, directory, session string) *turn {
-	return &turn{ctx: ctx, cancel: cancel, opt: opt, out: out, results: results, approver: a, directory: directory, session: session, refused: map[string]bool{}, denied: map[string]bool{}, reported: map[string]observed.Result{}, toolStarts: map[string]time.Time{}, now: time.Now}
+	return &turn{ctx: ctx, cancel: cancel, opt: opt, out: out, results: results, approver: a, directory: directory, session: session, refused: map[string]bool{}, denied: map[string]bool{}, reported: map[string]observed.Result{}, runningNames: map[string]string{}, toolStarts: map[string]time.Time{}, now: time.Now}
 }
 
 func (t *turn) recordSubscriptionUsage(f frame, model llm.Model) {
@@ -266,8 +268,14 @@ func (t *turn) handle(f frame) *frame {
 			case "tool_use":
 				// The running tool is not echoed into the progress text: the
 				// chat counts it in the background line (user, 2026-12-01).
+				t.mu.Lock()
+				names := t.startRunningToolLocked(b.ID, b.Name)
+				t.mu.Unlock()
 				if b.Name != "Bash" {
 					t.startNativeTool(b.ID, b.Name)
+				}
+				if t.opt.Progress != nil {
+					t.opt.Progress(llm.Progress{Attempt: 1, Phase: llm.PhaseRunningTools, RunningTools: names})
 				}
 			}
 		}
@@ -297,9 +305,21 @@ func (t *turn) handle(f frame) *frame {
 					}
 					t.reported[b.ToolUseID] = observed.Result{Content: text, IsError: b.IsError}
 				}
+				var names []string
+				var changed bool
+				if f.ParentToolUseID == nil {
+					names, changed = t.endRunningToolLocked(b.ToolUseID)
+				}
 				t.mu.Unlock()
 				t.endNativeBash(b.ToolUseID, "")
 				t.endNativeTool(b.ToolUseID, "")
+				if changed && t.opt.Progress != nil {
+					if len(names) > 0 {
+						t.opt.Progress(llm.Progress{Attempt: 1, Phase: llm.PhaseRunningTools, RunningTools: names})
+					} else {
+						t.opt.Progress(llm.Progress{Attempt: 1})
+					}
+				}
 			}
 		}
 	case "control_request":
@@ -338,6 +358,45 @@ func (t *turn) handle(f frame) *frame {
 		return &f
 	}
 	return nil
+}
+
+// startRunningToolLocked records a main-agent tool_use until its tool_result
+// arrives and returns the running tool names in start order.
+func (t *turn) startRunningToolLocked(id, name string) []string {
+	if id != "" {
+		if _, ok := t.runningNames[id]; !ok {
+			if name == "" {
+				name = id
+			}
+			t.runningIDs = append(t.runningIDs, id)
+			t.runningNames[id] = name
+		}
+	}
+	return t.runningToolNamesLocked()
+}
+
+func (t *turn) runningToolNamesLocked() []string {
+	names := make([]string, 0, len(t.runningIDs))
+	for _, id := range t.runningIDs {
+		names = append(names, t.runningNames[id])
+	}
+	return names
+}
+
+// endRunningToolLocked forgets the tool_result's call and reports the
+// remaining running tool names and whether the call was active.
+func (t *turn) endRunningToolLocked(id string) ([]string, bool) {
+	if _, ok := t.runningNames[id]; !ok {
+		return nil, false
+	}
+	delete(t.runningNames, id)
+	for i, running := range t.runningIDs {
+		if running == id {
+			t.runningIDs = append(t.runningIDs[:i], t.runningIDs[i+1:]...)
+			break
+		}
+	}
+	return t.runningToolNamesLocked(), true
 }
 
 func (t *turn) approve(id string, req controlRequest) {

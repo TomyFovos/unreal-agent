@@ -71,6 +71,85 @@ func TestClaudeUsageResetAtYearBoundary(t *testing.T) {
 	}
 }
 
+func TestClaudeUsageResetAtSeparatedWindows(t *testing.T) {
+	now := time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC)
+	output := usageJSON("Current session: 52% used · resets Dec 20 at 4:30am (Asia/Tokyo)\nCurrent week (all models): 27% used · resets Dec 24 at 10pm (Asia/Tokyo)")
+	windows := usageWindows([]byte(output), now)
+	if len(windows) != 2 {
+		t.Fatalf("got %d windows: %+v", len(windows), windows)
+	}
+	want := []struct {
+		window string
+		used   float64
+		resets string
+	}{
+		{"five_hour", 52, "2026-12-19T19:30:00Z"},
+		{"seven_day", 27, "2026-12-24T13:00:00Z"},
+	}
+	for i, w := range want {
+		if windows[i].Window != w.window || windows[i].UsedPercent == nil || *windows[i].UsedPercent != w.used || !windows[i].PercentFromClaudeUsage {
+			t.Errorf("window %d: %+v", i, windows[i])
+		}
+		if got := windows[i].ResetsAt.Format(time.RFC3339); got != w.resets {
+			t.Errorf("window %d reset = %s, want %s", i, got, w.resets)
+		}
+	}
+}
+
+func TestClaudeUsageResetAtSeparatedYearBoundary(t *testing.T) {
+	for _, tc := range []struct{ name, now, hint, want string }{
+		{"next local year", "2026-12-31T14:59:30Z", "Jan 1 at 12am (Asia/Tokyo)", "2026-12-31T15:00:00Z"},
+		{"previous local year", "2026-12-31T15:00:30Z", "Dec 31 at 11:59pm (Asia/Tokyo)", "2026-12-31T14:59:00Z"},
+		{"keep displayed minute", "2026-12-01T07:10:59Z", "Dec 1 at 4:10pm (Asia/Tokyo)", "2026-12-01T07:10:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now, err := time.Parse(time.RFC3339, tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parseUsageReset(tc.hint, now).Format(time.RFC3339); got != tc.want {
+				t.Fatalf("reset = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClaudeUsageResetExplicitYear(t *testing.T) {
+	now := time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, hint, want string }{
+		{"comma clock", "Dec 20, 2025, 4:30am (Asia/Tokyo)", "2025-12-19T19:30:00Z"},
+		{"comma hour", "Dec 20, 2025, 3pm (Asia/Tokyo)", "2025-12-20T06:00:00Z"},
+		{"at clock", "Dec 20, 2027 at 4:30am (Asia/Tokyo)", "2027-12-19T19:30:00Z"},
+		{"at hour", "Dec 20, 2027 at 3pm (Asia/Tokyo)", "2027-12-20T06:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseUsageReset(tc.hint, now).Format(time.RFC3339); got != tc.want {
+				t.Fatalf("reset = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClaudeUsageResetTimeOnly(t *testing.T) {
+	for _, tc := range []struct{ name, now, hint, want string }{
+		{"next morning", "2026-12-19T12:00:00Z", "4:30am (Asia/Tokyo)", "2026-12-19T19:30:00Z"},
+		{"later today", "2026-12-19T12:00:00Z", "10pm (Asia/Tokyo)", "2026-12-19T13:00:00Z"},
+		{"padded clock", "2026-12-19T12:00:00Z", " 10pm  (Asia/Tokyo)", "2026-12-19T13:00:00Z"},
+		{"past evening", "2026-12-19T14:00:00Z", "10pm (Asia/Tokyo)", "2026-12-19T13:00:00Z"},
+		{"past morning", "2026-12-19T14:00:00Z", "1am (Asia/Tokyo)", "2026-12-19T16:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now, err := time.Parse(time.RFC3339, tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parseUsageReset(tc.hint, now).Format(time.RFC3339); got != tc.want {
+				t.Fatalf("reset = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestClaudeUsageProbeCooldownExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := usageProbeGate{started: make(map[string]time.Time)}
@@ -176,9 +255,20 @@ func TestClaudeUsageProbeAfterResponse(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 subprocesses, launches: %q", data)
 	}
+	wantWorkspace, err := filepath.EvalSymlinks(h.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, line := range lines {
 		var launch []string
-		if err := json.Unmarshal([]byte(line), &launch); err != nil || len(launch) != 3 || launch[0] != h.workspace ||
+		if err := json.Unmarshal([]byte(line), &launch); err != nil || len(launch) != 3 {
+			t.Fatalf("probe used different launch context: %q, %v", line, err)
+		}
+		gotWorkspace := launch[0]
+		if resolved, err := filepath.EvalSymlinks(gotWorkspace); err == nil {
+			gotWorkspace = resolved
+		}
+		if gotWorkspace != wantWorkspace ||
 			!slices.Contains(h.client.config.Environ(), "CLAUDE_CONFIG_DIR="+launch[1]) || launch[2] != "1" {
 			t.Fatalf("probe used different launch context: %q, %v", line, err)
 		}

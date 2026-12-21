@@ -161,6 +161,13 @@ func withParentSubagents(c agentrunner.RuntimeConfig, configured map[string]chil
 		}
 		arguments = append(arguments, "--subagent-backends", string(raw))
 	}
+	if c.SubscriptionUsageFile != "" {
+		usageFile, err := filepath.Abs(c.SubscriptionUsageFile)
+		if err != nil {
+			return c, nil, err
+		}
+		arguments = append(arguments, "--subscription-usage-file", usageFile)
+	}
 	arguments = append(arguments, apiKeyArguments(c.CredentialSources)...)
 	if credentialDirectory != "" {
 		credentialDirectory, err = filepath.Abs(credentialDirectory)
@@ -311,6 +318,7 @@ func runChild(ctx context.Context, args []string, diagnostics io.Writer) error {
 	directory := flags.String("credential-directory", "", "explicit managed credential store, never credential material")
 	defaultDirectory := flags.String("default-credential-directory", "", "the launcher's store OpenCode Go's key is read from, when it exists; never created")
 	codexFile := flags.String("codex-auth-file", "", "explicit existing private Codex auth file path, never credential material")
+	subscriptionUsageFile := flags.String("subscription-usage-file", "", "shared latest live subscription usage file (internal)")
 	var apiOptions launchOptions
 	apiKeyFlags(flags, &apiOptions)
 	if err := flags.Parse(args); err != nil {
@@ -319,6 +327,11 @@ func runChild(ctx context.Context, args []string, diagnostics io.Writer) error {
 	if !*stdio || flags.NArg() != 0 {
 		return errors.New("child requires --stdio")
 	}
+	if *subscriptionUsageFile != "" && !filepath.IsAbs(*subscriptionUsageFile) {
+		return errors.New("child subscription usage file must be absolute")
+	}
+	subscriptionStore := newSubscriptionUsageStore(*subscriptionUsageFile)
+	defer subscriptionStore.Close()
 	var contextConfig contextengine.Config
 	if *contextJSON != "" {
 		if err := json.Unmarshal([]byte(*contextJSON), &contextConfig, json.RejectUnknownMembers(true)); err != nil {
@@ -339,7 +352,7 @@ func runChild(ctx context.Context, args []string, diagnostics io.Writer) error {
 			return err
 		}
 	}
-	base := agentrunner.RuntimeConfig{ModelVersions: childModelVersionFilter(*modelVersionsFile), Context: contextConfig, Credentials: credential.WithSources(resolver, sources, os.Getenv)}
+	base := agentrunner.RuntimeConfig{ModelVersions: childModelVersionFilter(*modelVersionsFile), Context: contextConfig, Credentials: credential.WithSources(resolver, sources, os.Getenv), OnSubscriptionUsage: subscriptionStore.Observe, SharedSubscription: subscriptionStore.Read}
 	return subagent.Serve(ctx, os.Stdin, os.Stdout, childFactory(base, *codexFile, *builtin, *modelFile, backends, sources, connectionDirectory(openCodeGoStore(*directory, *defaultDirectory))))
 }
 

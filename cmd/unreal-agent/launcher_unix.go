@@ -125,6 +125,9 @@ func backgroundArguments(o launchOptions) []string {
 	if o.modelVersions != "" {
 		args = append(args, "--model-versions-file", o.modelVersions)
 	}
+	if o.subscriptionUsage != "" {
+		args = append(args, "--subscription-usage-file", o.subscriptionUsage)
+	}
 	return args
 }
 

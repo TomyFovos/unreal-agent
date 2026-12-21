@@ -14,6 +14,7 @@ import (
 
 	"github.com/unreallabsai/unreal-agent/harness/credential"
 	"github.com/unreallabsai/unreal-agent/harness/llm"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/openai"
@@ -51,6 +52,7 @@ type BuildConfig struct {
 	HTTPClient   *http.Client
 	ClaudeAgent  claudeagent.Config
 	CopilotAgent copilotagent.Config
+	AgyAgent     agyagent.Config
 	// RequestEffort resolves a selected effort, including legacy ultra, to the
 	// one the backend accepts. It is set for CatalogModels providers.
 	RequestEffort func(ctx context.Context, model string, selected llm.ReasoningEffort) llm.ReasoningEffort
@@ -202,7 +204,11 @@ func (r *Registry) Resolve(s Selection) (Selection, error) {
 		}
 		// An external-auth CLI route names the login it runs on; Unreal holds
 		// no credential material for it.
-		if externalAuthIDs := map[string]string{claudeagent.ProviderID: "external-claude-code", copilotagent.ProviderID: "external-copilot-cli"}; d.ExternalAuth {
+		if externalAuthIDs := map[string]string{
+			claudeagent.ProviderID:  "external-claude-code",
+			copilotagent.ProviderID: "external-copilot-cli",
+			agyagent.ProviderID:     agyagent.ExternalAuthID,
+		}; d.ExternalAuth {
 			if id, ok := externalAuthIDs[s.Provider]; !ok || s.Auth.ID != id {
 				return Selection{}, &Error{Code: "unsupported_auth_reference"}
 			}
@@ -487,6 +493,7 @@ func normalize(err error) error {
 	}
 	var ce *credential.Error
 	var agent *claudeagent.Error
+	var antigravity *agyagent.Error
 	var copilot *copilotagent.Error
 	var proxy *openaicodex.SandboxProxyError
 	if errors.As(err, &proxy) {
@@ -496,6 +503,10 @@ func normalize(err error) error {
 	// limit or a missing login, reach the user (U18, U21).
 	if errors.As(err, &agent) {
 		return agent
+	}
+	// The Antigravity CLI's short reason reaches the user the same way.
+	if errors.As(err, &antigravity) {
+		return antigravity
 	}
 	if errors.As(err, &copilot) {
 		return copilot

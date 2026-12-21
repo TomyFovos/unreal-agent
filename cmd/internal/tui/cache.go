@@ -260,6 +260,7 @@ type conversationCache struct {
 	theme       Theme
 	transcript  *transcriptPage
 	loading     bool
+	details     bool
 	second      int64
 	reportMarks map[session.ID]string
 	rows        []displayRow
@@ -278,6 +279,8 @@ type chipPatch struct {
 type chipKey struct {
 	body     bodyKey
 	sequence uint64
+	calls    int
+	details  bool
 }
 type resolvedReceipt struct {
 	state   visualState
@@ -296,7 +299,7 @@ type cachedChips struct {
 }
 
 func (c *bodyCache) chipRows(e Entry, s Snapshot, u UIState, l layout) ([]bodyLine, bool) {
-	k := chipKey{body: bodyKey{e.Role, e.Text, e.PeerID, e.PeerKind, e.Code, e.Clipped, e.UnsafeLinks}, sequence: uint64(e.Sequence)}
+	k := chipKey{body: bodyKey{e.Role, e.Text, e.PeerID, e.PeerKind, e.Code, e.Clipped, e.UnsafeLinks}, sequence: uint64(e.Sequence), calls: len(e.Calls), details: u.ToolDetails}
 	resolved := make([]resolvedReceipt, len(e.Calls))
 	timed, spawn := false, false
 	for i, raw := range e.Calls {
@@ -377,7 +380,7 @@ func (c *bodyCache) conversationRows(s Snapshot, u UIState, l layout) []displayR
 	viewerChanged := k.viewer != v.key.viewer
 	if v.valid && k.reusable() && v.key.reusable() && v.key.sameRoot(k) &&
 		v.width == l.text && v.theme == u.Theme && v.transcript == u.Transcript &&
-		v.loading == u.HistoryLoading && (!viewerChanged || v.reportsMatch(s, u)) {
+		v.loading == u.HistoryLoading && v.details == u.ToolDetails && (!viewerChanged || v.reportsMatch(s, u)) {
 		if viewerChanged || v.second != second {
 			c.refreshChips(s, u, l, viewerChanged)
 			v.key, v.second = k, second
@@ -386,7 +389,7 @@ func (c *bodyCache) conversationRows(s Snapshot, u UIState, l layout) []displayR
 	}
 	c.begin(l.text, u.Theme.ASCII)
 	defer c.end()
-	next := conversationCache{key: k, width: l.text, theme: u.Theme, transcript: u.Transcript, loading: u.HistoryLoading, second: second, valid: true}
+	next := conversationCache{key: k, width: l.text, theme: u.Theme, transcript: u.Transcript, loading: u.HistoryLoading, details: u.ToolDetails, second: second, valid: true}
 	u.collect = &next
 	next.rows = conversation(s, u, l)
 	*v = next

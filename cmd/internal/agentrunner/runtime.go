@@ -13,6 +13,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/host"
 	"github.com/unreallabsai/unreal-agent/harness/inbox"
 	"github.com/unreallabsai/unreal-agent/harness/llm"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/modelcatalog"
@@ -50,6 +51,7 @@ type RuntimeIdentity struct {
 	DebugAdapters           string               `json:",omitempty"`
 	Claude                  *claudeagent.Config  `json:",omitzero"`
 	Copilot                 *copilotagent.Config `json:",omitzero"`
+	Agy                     *agyagent.Config     `json:",omitzero"`
 }
 type RuntimeConfig struct {
 	CredentialSources map[string]credential.Source // nonsecret Host-owned locations, never Session identity
@@ -66,12 +68,22 @@ type RuntimeConfig struct {
 	ContextFile       *contextengine.ConfigFile
 	MaxActiveChildren int
 	ContextRole       string // the child Session's resolved role
-	// ClaudeSubagents lets the Claude route drive this Host's child templates
-	// through Bash (U21); zero when there are none. The Copilot CLI route
-	// shares it.
+	// ClaudeSubagents lets the Claude, Copilot CLI and Antigravity routes drive
+	// this Host's child templates through the Host's own "subagent" command
+	// (U21); zero when there are none.
 	ClaudeSubagents claudeagent.SubagentCLI
 	// ServeChildCommands binds the process-owned CLI gateway before a child starts.
 	ServeChildCommands func(context.Context, *host.Host) (io.Closer, error)
+	// OnSubscriptionUsage receives allowance observations recorded by this
+	// process's Host sessions (including children), so they can be shared
+	// across Sessions and folders. Restored history is never published.
+	OnSubscriptionUsage func(llm.SubscriptionObservations)
+	// SubscriptionUsageFile is the private shared subscription usage file
+	// passed to child processes. It is process-local, never part of Session identity.
+	SubscriptionUsageFile string
+	// SharedSubscription reads allowance observations shared across Sessions
+	// and folders for the child command viewers. Nil disables shared reads.
+	SharedSubscription func() (llm.SubscriptionObservations, error)
 	TaskInput          inbox.ID
 	Identity           RuntimeIdentity
 	SessionDirectory   string
@@ -165,6 +177,9 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 	if c.Identity.Provider.Provider == copilotagent.ProviderID && (c.Identity.Copilot == nil || !filepath.IsAbs(c.Identity.Copilot.Binary)) {
 		return nil, nil, errors.New("runtime: Copilot executable configuration required")
 	}
+	if c.Identity.Provider.Provider == agyagent.ProviderID && (c.Identity.Agy == nil || !filepath.IsAbs(c.Identity.Agy.Binary)) {
+		return nil, nil, errors.New("runtime: Antigravity executable configuration required")
+	}
 	// A normal Host may discover a tool-capable provider after login.
 	toolResources := supportsTools || c.Discovered != nil
 	for id, p := range c.Backends {
@@ -186,6 +201,9 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 		}
 		if p.Provider.Provider == copilotagent.ProviderID && (p.Copilot == nil || !filepath.IsAbs(p.Copilot.Binary)) {
 			return nil, nil, errors.New("runtime: Copilot executable configuration required")
+		}
+		if p.Provider.Provider == agyagent.ProviderID && (p.Agy == nil || !filepath.IsAbs(p.Agy.Binary)) {
+			return nil, nil, errors.New("runtime: Antigravity executable configuration required")
 		}
 		if p.ReasoningEffort != "" && !p.ReasoningEffort.Valid() {
 			return nil, nil, errors.New("runtime: invalid backend effort")
@@ -246,10 +264,11 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 				}
 			}
 		}
-		// Results carries what Claude Code reported for its own tool calls to the
-		// claude_code receipts of this Session.
+		// Results carries what each CLI route reported for its own tool calls
+		// to the claude_code or antigravity_cli receipts of this Session.
 		results := observed.NewResults()
-		initialClient, err := selectionClient(c, active, workspace, results)
+		agyResults := observed.NewResults()
+		initialClient, err := selectionClient(c, active, workspace, results, agyResults)
 		if err != nil {
 			return host.Runtime{}, err
 		}
@@ -270,13 +289,13 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 		}
 		tools := ToolConfig{SessionID: id, Directory: workspace, Getenv: os.Getenv, CatalogOnly: c.ToolCatalogOnly}
 		if toolResources {
-			tools.Names = []string{tool.BashName, tool.ViewImageName, tool.ClaudeCodeName, tool.CopilotCLIName}
+			tools.Names = []string{tool.BashName, tool.ViewImageName, tool.ClaudeCodeName, tool.CopilotCLIName, tool.AntigravityCLIName}
 			if len(skills) > 0 {
 				tools.Names = append(tools.Names, tool.SkillUseName)
 			}
-			// The Claude route and the Copilot CLI route both record what their
-			// own CLI ran, each under its own record tool name (U21).
-			tools.Translators = tool.StaticTranslators{Bash: bash.New(bash.Config{Shell: "/bin/sh", Directory: workspace, BaseDirectory: operationDirectory}), ViewImage: viewimage.New(viewimage.Config{Directory: workspace}), ClaudeCode: observed.New(results), CopilotCLI: observed.NewFor(results, "Copilot CLI", tool.CopilotCLIName)}
+			// The Claude, Copilot CLI, and Antigravity CLI routes record what
+			// their own CLI ran, each under its own record tool name (U21).
+			tools.Translators = tool.StaticTranslators{Bash: bash.New(bash.Config{Shell: "/bin/sh", Directory: workspace, BaseDirectory: operationDirectory}), ViewImage: viewimage.New(viewimage.Config{Directory: workspace}), ClaudeCode: observed.New(results), CopilotCLI: observed.NewFor(results, "Copilot CLI", tool.CopilotCLIName), AntigravityCLI: observed.NewFor(agyResults, "Antigravity CLI", tool.AntigravityCLIName)}
 		}
 		configured, err := c.NewTools(ctx, tools)
 		if err != nil {
@@ -390,10 +409,14 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 			}
 			enabled := c.ProviderSupportsTools(choice.Provider)
 			allowed := func(name string) bool {
+				// The Antigravity CLI runs its own tools: the antigravity route only
+				// records them and offers the model no Unreal tools.
 				// Claude Code and the Copilot CLI run their own tools: their
 				// routes only record them and hand refused commands to Bash
 				// (U21, U22). No other route sees those record tools.
 				switch {
+				case choice.Provider == agyagent.ProviderID:
+					return name == tool.AntigravityCLIName
 				case claudeagent.IsProvider(choice.Provider):
 					if name == tool.ClaudeCodeName {
 						return true
@@ -408,7 +431,7 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 					if name != tool.BashName {
 						return false
 					}
-				case name == tool.ClaudeCodeName, name == tool.CopilotCLIName:
+				case name == tool.ClaudeCodeName, name == tool.CopilotCLIName, name == tool.AntigravityCLIName:
 					return false
 				}
 				return c.ToolFilter == nil || c.ToolFilter(choice.Provider, name)
@@ -470,7 +493,7 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 				}
 			}
 			if choice != active {
-				next, e := selectionClient(c, choice, workspace, results)
+				next, e := selectionClient(c, choice, workspace, results, agyResults)
 				if e != nil {
 					return e
 				}

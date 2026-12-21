@@ -40,9 +40,11 @@ func normalFixture(t *testing.T, codex, claude bool) (*launcherFixture, *testcla
 	if err := os.WriteFile(filepath.Join(cli.Directory, "codex"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	// The synthetic CLIs come first; TestMain's stub copilot keeps any CLI the
-	// machine has out of every discovery (U21, U32).
-	t.Setenv("PATH", cli.Directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// A hermetic PATH keeps the operator's own CLIs (Antigravity, Claude, Codex)
+	// out of the fixture while retaining TestMain's stub copilot (U21, U32), so
+	// these provider counts describe the machine the test builds, not the machine
+	// it runs on.
+	t.Setenv("PATH", cli.Directory+string(os.PathListSeparator)+testCopilotCLI.directory+string(os.PathListSeparator)+"/usr/bin:/bin")
 	t.Setenv("UNREAL_HARNESS_LLM_PROVIDER", "")
 	t.Setenv("UNREAL_HARNESS_LLM_MODEL", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")

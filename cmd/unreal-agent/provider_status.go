@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/unreallabsai/unreal-agent/harness/credential"
+	"github.com/unreallabsai/unreal-agent/harness/llm/clients/agyagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/copilotagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/openaicodex"
@@ -19,6 +20,7 @@ import (
 // output, credential material and model/source paths are never retained here.
 func providerFailureReason(err error, docker bool) modelcatalog.AvailabilityReason {
 	var ca *claudeagent.Error
+	var aa *agyagent.Error
 	var pa *copilotagent.Error
 	var ae *credential.Error
 	var ne *normalRuntimeError
@@ -26,6 +28,15 @@ func providerFailureReason(err error, docker bool) modelcatalog.AvailabilityReas
 	switch {
 	case errors.As(err, &ca):
 		switch ca.Code {
+		case "cli_missing":
+			return modelcatalog.CLIMissing
+		case "external_reauth_required":
+			return modelcatalog.AuthRequired
+		case "catalog_unavailable":
+			return modelcatalog.CatalogUnavailable
+		}
+	case errors.As(err, &aa):
+		switch aa.Code {
 		case "cli_missing":
 			return modelcatalog.CLIMissing
 		case "external_reauth_required":
@@ -108,7 +119,9 @@ func runProviderPreflight(ctx context.Context, args []string, out io.Writer) err
 	if err := validateBootstrapChoices(o); err != nil {
 		return err
 	}
-	cfg, err := registerNormalProviders(ctx, bootstrapDiscovery(o), "", "", os.Getenv)
+	// The common Kit validates exactly Codex, Claude and the supplied API keys.
+	// Keep optional CLI discovery in normal sessions, including /model refresh.
+	cfg, err := registerProviders(ctx, bootstrapDiscovery(o), "", "", os.Getenv, "openai-codex", claudeagent.ProviderID)
 	if err != nil {
 		return err
 	}

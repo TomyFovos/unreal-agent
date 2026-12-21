@@ -49,7 +49,7 @@ func (a *selectedAdapter) Idle(ctx context.Context, r llm.Request, o llm.Request
 	}
 }
 func (a *selectedAdapter) Close() error { a.mu.RLock(); defer a.mu.RUnlock(); return a.client.Close() }
-func selectionClient(c RuntimeConfig, s sessionstore.RuntimeSelection, workspace string, results *observed.Results) (provider.Client, error) {
+func selectionClient(c RuntimeConfig, s sessionstore.RuntimeSelection, workspace string, results, agyResults *observed.Results) (provider.Client, error) {
 	if s.Validate() != nil {
 		return nil, errors.New("incompatible runtime selection")
 	}
@@ -106,6 +106,12 @@ func selectionClient(c RuntimeConfig, s sessionstore.RuntimeSelection, workspace
 		build.CopilotAgent.Results = results
 		build.CopilotAgent.Subagents = c.ClaudeSubagents
 		build.CopilotAgent.Namespace = c.SessionDirectory
+	}
+	if backend.Agy != nil {
+		build.AgyAgent = *backend.Agy
+		build.AgyAgent.Directory = workspace
+		build.AgyAgent.Results = agyResults
+		build.AgyAgent.Subagents = c.ClaudeSubagents
 	}
 	client, _, err := registry.Build(build)
 	return client, err
