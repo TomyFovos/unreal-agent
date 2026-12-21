@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"github.com/unreallabsai/unreal-agent/harness/contextbuilder"
 	"github.com/unreallabsai/unreal-agent/harness/host"
 	"github.com/unreallabsai/unreal-agent/harness/operation"
@@ -75,6 +76,33 @@ func TestHumanPermissionGatewayRequiresAuthenticatedPeerAndBoundLease(t *testing
 	if _, err = w.Request(t.Context(), permission.ControlRequest{Action: "set_mode", Expected: rev, Mode: permission.FullAccess}); err == nil {
 		t.Fatal("confirmation replay")
 	}
+
+	pc, err := client.ObservePermissions(t.Context(), "human", v.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Cancel()
+	phone, err := client.ObservePermissions(t.Context(), "human", v.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Cancel()
+	if pc.Initial.Revision != out.Snapshot.Revision || phone.Initial.Revision != pc.Initial.Revision {
+		t.Fatal("displaying a permission changed its revision")
+	}
+	ask, err := phone.Request(t.Context(), permission.ControlRequest{Action: "set_mode", Expected: phone.Initial.Revision, Mode: permission.Ask})
+	if err != nil || ask.Lease != "" || ask.Snapshot.Mode != permission.Ask {
+		t.Fatal("phone could not change mode", err)
+	}
+	if _, err := pc.Request(t.Context(), permission.ControlRequest{Action: "set_mode", Expected: pc.Initial.Revision, Mode: permission.FullAccess}); err == nil {
+		t.Fatal("PC replayed an old confirmation")
+	}
+	if _, err := w.Request(t.Context(), permission.ControlRequest{Action: "set_mode", Expected: ask.Snapshot.Revision, Mode: permission.FullAccess}); err == nil {
+		t.Fatal("preempted exclusive lease retained control")
+	}
+	if _, err := pc.Request(t.Context(), permission.ControlRequest{Action: "set_mode", Expected: ask.Snapshot.Revision, Mode: permission.FullAccess}); err != nil {
+		t.Fatal("PC could not act again without reconnecting", err)
+	}
 	w.Cancel()
 	s, _ := owner.Attach("human")
 	view, _ := s.Inspect(0, 128)
@@ -101,5 +129,24 @@ func TestHumanPermissionGatewayRequiresAuthenticatedPeerAndBoundLease(t *testing
 	}
 	if _, err = client.WatchPermissions(t.Context(), "human", "old"); err == nil {
 		t.Fatal("stale generation got authority")
+	}
+}
+
+func TestObservePermissionsOldHostNeverTakesExclusiveLease(t *testing.T) {
+	client := NewClient("unused")
+	defer client.Close()
+	calls := 0
+	client.http.Transport = decoderMemoryTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		defer r.Body.Close()
+		var q request
+		if err := json.UnmarshalRead(r.Body, &q); err != nil || q.Permission == nil || q.Permission.Action != "observe" {
+			t.Fatalf("wanted only an observation, got %+v %v", q.Permission, err)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"Error":"invalid_permission_control"}`))}, nil
+	})
+	conn, err := client.ObservePermissions(t.Context(), "old", "gen")
+	if calls != 1 || conn.Request != nil || !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatal("unsupported attachment took control or was not reported", calls, err)
 	}
 }

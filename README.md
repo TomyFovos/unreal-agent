@@ -43,6 +43,7 @@ Open `/usage` to inspect reported allowances and charges. Use `/analyze` to comp
 | [Orchestration](docs/orchestration.md) | Model priorities, alternative approvals, parallel work and review groups |
 | [External storage](docs/cold-archive.md) | Export and restore encrypted records of finished children |
 | [Permissions](docs/permissions.md) | Permission modes, approval prompts, persistence across restarts, and filesystem boundaries |
+| [Mobile Bridge](docs/mobile.md) | Local and Tailscale bridge, QR pairing, device tokens, and Linux/macOS autostart setup |
 | [Troubleshooting](docs/troubleshooting.md) | Fixing login expiration, startup issues, missing models, reconnecting, logs, and `/analyze` |
 
 ### Developer & Architecture Guides

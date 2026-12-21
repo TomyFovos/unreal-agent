@@ -113,6 +113,7 @@ type Controller struct {
 	active            map[string]context.CancelFunc
 	changed           chan struct{}
 	lease             string
+	observers         map[string]struct{}
 	stopped           bool
 	// OnModeChange hears each mode the human selects, so the Host can keep
 	// it for the workspace (U20). It runs with the controller locked.
@@ -151,6 +152,7 @@ func (c *Controller) stopLocked() {
 	c.stopped = true
 	c.revokeLocked("canceled")
 	c.lease = ""
+	clear(c.observers)
 	c.notifyLocked()
 }
 func WithController(ctx context.Context, c *Controller) context.Context {
@@ -368,8 +370,32 @@ func (c *Controller) AcquireControl() (string, func()) {
 		})
 	}
 }
+
+// ObserveControl registers an authenticated local UI without taking control or
+// changing the displayed revision. The private attachment token can claim
+// control only as part of a valid, current decision under c.mu. Disconnecting
+// invalidates the token but never another UI's decision or pending operation.
+func (c *Controller) ObserveControl() (string, func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.observers == nil {
+		c.observers = make(map[string]struct{})
+	}
+	key := nonce()
+	c.observers[key] = struct{}{}
+	return key, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.observers, key)
+		if c.lease == key {
+			c.lease = ""
+		}
+	}
+}
+
 func (c *Controller) validControl(key string, rev uint64) bool {
-	return c.ctx.Err() == nil && key != "" && key == c.lease && rev == c.revision
+	_, attached := c.observers[key]
+	return c.ctx.Err() == nil && key != "" && (key == c.lease || attached) && rev == c.revision
 }
 func (c *Controller) SetMode(key string, rev uint64, mode Mode) error {
 	c.mu.Lock()
@@ -377,6 +403,7 @@ func (c *Controller) SetMode(key string, rev uint64, mode Mode) error {
 	if !c.validControl(key, rev) || !mode.Valid() {
 		return ErrControl
 	}
+	c.lease = key
 	c.revokeLocked("revoked")
 	c.mode = mode
 	c.notifyLocked()
@@ -399,6 +426,7 @@ func (c *Controller) Decide(key string, rev uint64, id string, allow bool) error
 		c.finishLocked(p, c.denied(Ask, "timeout"))
 		return ErrControl
 	}
+	c.lease = key
 	result := c.denied(Ask, "denied")
 	if allow {
 		result = c.permitLocked(p.ctx, p.request, "allow_once", c.maximum)

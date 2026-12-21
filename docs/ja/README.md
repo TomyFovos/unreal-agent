@@ -43,6 +43,7 @@ Unreal Agent はターミナルで使うコーディングエージェントで�
 | [オーケストレーション設定](orchestration.md) | モデルの優先順位、自動切替の許可、並列作業とレビュー構成 |
 | [外部保管](cold-archive.md) | 終了した子の記録の暗号化と復元 |
 | [権限管理 (Permissions)](permissions.md) | 3つの権限モード、承認操作、再起動時のモード保持、ファイル操作の境界 |
+| [モバイルブリッジ (Mobile)](mobile.md) | ローカル・Tailscale 配信、QR ペアリング、端末管理、Linux/macOS 自動起動設定 |
 | [トラブルシューティング (Troubleshooting)](troubleshooting.md) | 認証切れ、起動失敗、モデル未表示、再接続、ログの場所、`/analyze` による診断 |
 
 ### 開発者・設計ガイド

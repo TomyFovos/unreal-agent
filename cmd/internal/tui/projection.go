@@ -115,7 +115,7 @@ func projectEntries(item host.HistoryItem, scopes *llm.ToolScopes) []Entry {
 				case inbox.DispatchOperation:
 					intent := control.Parameters.(inbox.OperationIntent)
 					add("agent", "", "")
-					result[0].Calls = []Receipt{{Name: clipBytes(intent.ToolName, 128), Operations: []operation.ID{operation.ID(intent.OperationID)}, Status: operation.StatusAwaiting, StartedAt: item.RecordedAt}}
+					result[0].Calls = []Receipt{{Source: item.Sequence, Name: clipBytes(intent.ToolName, 128), Operations: []operation.ID{operation.ID(intent.OperationID)}, Status: operation.StatusAwaiting, StartedAt: item.RecordedAt}}
 				case inbox.Heartbeat:
 				case inbox.StopHard, inbox.StopWhenIdle:
 					add("host", "停止要求", "")
@@ -151,6 +151,7 @@ func projectEntries(item host.HistoryItem, scopes *llm.ToolScopes) []Entry {
 			}
 			if call, ok := output.Data.(llm.ToolCall); ok {
 				r := newReceipt(call)
+				r.Source = item.Sequence
 				r.NestedTools = scopes.Count(call.CallID)
 				calls = append(calls, r)
 			}

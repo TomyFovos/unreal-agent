@@ -71,6 +71,12 @@ var commandCatalog = []commandCandidate{
 	{"/help", "/help", "操作方法", noArguments},
 }
 
+// SubmittedCommand lets other clients route registered commands exactly as the
+// TUI does. A registered but unsupported command must never become chat.
+func SubmittedCommand(input string) (string, bool) {
+	return submittedCommand(input)
+}
+
 // submittedCommand runs only after an explicit submit. Paste/navigation state
 // controls the command menu, not routing: registered commands never become
 // public chat inputs. Only leading whitespace is removed; arguments, including

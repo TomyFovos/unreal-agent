@@ -288,3 +288,80 @@ func TestHumanApprovalsHaveNoDefaultDeadlineOrPendingLimit(t *testing.T) {
 		permit.Release()
 	}
 }
+
+// A passive attachment never steals control, even on a rejected request.
+// A decision transfers it, and either still-connected UI can act next.
+func TestHumanControlFollowsConfirmedAction(t *testing.T) {
+	c, ctx, legacy := humanController(t, Unrestricted(), time.Minute)
+	initial := c.Snapshot().Revision
+	pc, closePC := c.ObserveControl()
+	defer closePC()
+	phone, closePhone := c.ObserveControl()
+	defer closePhone()
+	if err := c.SetMode(legacy, initial, Ask); err != nil {
+		t.Fatal("observation preempted the old attachment", err)
+	}
+	first := c.Request(ctx, Request{ID: "first", Tool: "Bash", Privileged: true})
+	rev := c.Snapshot().Revision
+	if c.Decide(phone, rev, "wrong", true) != ErrControl || c.SetMode(phone, initial, FullAccess) != ErrControl {
+		t.Fatal("incorrect operation or stale revision claimed control")
+	}
+	if err := c.Decide(legacy, rev, "first", false); err != nil {
+		t.Fatal("rejected action stole the old attachment", err)
+	}
+	if got := getPermit(t, first); got.Denial == nil {
+		t.Fatal("denied operation ran")
+	}
+	second := c.Request(ctx, Request{ID: "second", Tool: "Bash", Privileged: true})
+	rev = c.Snapshot().Revision
+	if err := c.Decide(phone, rev, "second", true); err != nil {
+		t.Fatal(err)
+	}
+	got := getPermit(t, second)
+	defer got.Release()
+	if got.Denial != nil {
+		t.Fatal(got.Denial)
+	}
+	current := c.Snapshot().Revision
+	if c.SetMode(legacy, current, FullAccess) != ErrControl || c.SetMode(pc, rev, FullAccess) != ErrControl {
+		t.Fatal("replaced exclusive lease or a stale confirmation was accepted")
+	}
+	closePhone()
+	if c.SetMode(phone, current, FullAccess) != ErrControl {
+		t.Fatal("disconnected observer retained authority")
+	}
+	if err := c.SetMode(pc, current, ReadOnly); err != nil {
+		t.Fatal("PC needed to reconnect", err)
+	}
+}
+
+func TestHumanSimultaneousObserversDecideOnce(t *testing.T) {
+	c, ctx, legacy := humanController(t, Unrestricted(), time.Minute)
+	humanMode(t, c, legacy, Ask)
+	result := c.Request(ctx, Request{ID: "op", Tool: "Bash", Privileged: true})
+	rev := c.Snapshot().Revision
+	start := make(chan struct{})
+	outcomes := make(chan error, 3)
+	for i := range 3 {
+		key, closeObserver := c.ObserveControl()
+		defer closeObserver()
+		go func() {
+			<-start
+			outcomes <- c.Decide(key, rev, "op", i == 1)
+		}()
+	}
+	close(start)
+	wins := 0
+	for range 3 {
+		if err := <-outcomes; err == nil {
+			wins++
+		} else if err != ErrControl {
+			t.Fatal(err)
+		}
+	}
+	got := getPermit(t, result)
+	defer got.Release()
+	if wins != 1 || len(c.Snapshot().Pending) != 0 {
+		t.Fatalf("got %d decisions", wins)
+	}
+}

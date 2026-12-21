@@ -155,6 +155,28 @@ def agent_wrapper(directory):
             + shlex.quote(str(directory / "unreal-agent")) + ' "$@"\n').encode()
 
 
+def mobile_wrapper(directory):
+    return ("#!/bin/bash\n# Unreal Agent mobile bridge.\nexec "
+            + shlex.quote(str(directory / "unreal-agent")) + ' mobile "$@"\n').encode()
+
+
+def install_mobile_alias(path, new, previous):
+    # Optional convenience command. Never displace a pre-existing user command.
+    if not os.path.lexists(path):
+        files.publish_bytes(path, new, 0o700)
+        return
+    try:
+        old = files.read_owned(path, private=True)
+    except (OSError, pilot.PilotError):
+        old = None
+    if old == new:
+        return
+    if previous and old == mobile_wrapper(Path(previous["BinaryDirectory"])):
+        daily.replace_owned(path, new, old, 0o700)
+        return
+    print(f"Keeping {path}. Run unreal-agent mobile to use the bridge.", file=sys.stderr)
+
+
 def shell_path_script():
     return b'''case ":${PATH-}:" in
  *":$HOME/.local/bin:"*) ;;
@@ -302,6 +324,9 @@ def install(args, directory, meta):
     if old_agent is not None and old_agent != new_agent:
         if previous is None or old_agent != agent_wrapper(Path(previous["BinaryDirectory"])):
             pilot.fail("common_command_conflict", "Existing unrelated unreal-agent command preserved.")
+    mobile_command = home / ".local/bin/unreal-mobile"
+    new_mobile = mobile_wrapper(installed)
+
     profiles = files.shell_profiles(home)
     files.inspect_shell_paths({"home": home})
     directory_config = pilot.private_tree(home, ".config/" + NAMESPACE)
@@ -336,6 +361,7 @@ def install(args, directory, meta):
             daily.replace_owned(agent_command, new_agent, old_agent, 0o700)
         else:
             files.publish_bytes(agent_command, new_agent, 0o700)
+        install_mobile_alias(mobile_command, new_mobile, previous)
         if old_settings is not None and old_settings != new_settings:
             daily.replace_owned(settings_path(home), new_settings, old_settings, 0o600)
         else:

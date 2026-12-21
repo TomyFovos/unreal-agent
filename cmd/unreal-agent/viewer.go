@@ -61,7 +61,7 @@ func attachViewer(ctx context.Context, client *gateway.Client, id session.ID, di
 		SaveView:             remote.SaveView,
 		OpenCodeGoKeyCommand: openCodeGoKeyCommand(os.Getenv),
 		WatchPermissions: func(ctx context.Context, generation string) (permission.ControlConnection, error) {
-			return client.WatchPermissions(ctx, id, generation)
+			return client.ObservePermissions(ctx, id, generation)
 		},
 		ViewChanged: func(mode tui.ViewMode) { panel.SetTopologyVisible(mode != tui.ViewChat) },
 		RuntimeCapabilities: func(ctx context.Context) (map[string]modelcatalog.Capabilities, error) {

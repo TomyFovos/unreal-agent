@@ -13,6 +13,20 @@ func draftPhase(p *host.Progress) bool {
 	return p != nil && (p.Mode == "streaming" || p.Mode == llm.PhaseRunningTools)
 }
 
+// DraftText returns the visible draft across streaming and CLI tool activity.
+func (s Snapshot) DraftText() string {
+	if s.Connected && s.Running && draftPhase(s.Progress) {
+		return s.Progress.Text
+	}
+	return ""
+}
+
+// CurrentStatistics is the completed sample for the selected model.
+func (s Snapshot) CurrentStatistics() *llm.GenerationStatistics { return currentStatistics(s) }
+
+// MainBusy reports the same main-agent activity as the terminal.
+func (s Snapshot) MainBusy() bool { return mainBusy(s) }
+
 func modelWaitText(p *host.Progress) string {
 	if p == nil || p.Done {
 		return ""

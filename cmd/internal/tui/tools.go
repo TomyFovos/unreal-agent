@@ -18,6 +18,8 @@ import (
 // A receipt keeps call linkage and whitelisted display arguments, never a raw
 // argument/state dump. Operation IDs are internal linkage, never main UI text.
 type Receipt struct {
+	// Source identifies this call even when several responses share one entry.
+	Source                       sessionstore.Sequence
 	CallID, Name, Target, Reason string
 	Operations                   []operation.ID
 	Status                       operation.Status
@@ -30,6 +32,9 @@ func newReceipt(c llm.ToolCall) Receipt {
 	r.Target = viewer.SafeToolTarget(c)
 	return r
 }
+
+// DisplayTool expands official CLI wrappers identically in chat, detail and topology.
+func DisplayTool(name, target string) (string, string) { return displayTool(name, target) }
 
 func (r Receipt) nativeAgent() bool {
 	name, _ := displayTool(r.Name, r.Target)

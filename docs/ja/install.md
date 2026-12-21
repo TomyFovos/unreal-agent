@@ -71,7 +71,7 @@ bash development.sh --openai-api-key-file /absolute/openai.key --anthropic-api-k
 
 ### インストールされるもの
 
-- **実行コマンド:** `~/.local/bin/unreal` および `~/.local/bin/unreal-agent`
+- **実行コマンド:** `~/.local/bin/unreal`、`~/.local/bin/unreal-agent`、および `~/.local/bin/unreal-mobile`（モバイルブリッジ起動用。`unreal-mobile setup` で自動起動を登録できます。詳細は[モバイルブリッジ](mobile.md)を参照してください）
 - **シェル設定:** `~/.config/unreal-agent-common/path.sh`（新しい Bash シェル起動時に読み込まれ、`PATH` の追加と `ucd` 関数を提供します）
 - **ワークスペースの基準ディレクトリ:** Git 管理下では Git ワークツリーのルート、Git 外では現在のディレクトリが自動的にワークスペースになります。
 
@@ -91,7 +91,7 @@ macOS では、この Git チェックアウトでリビジョンをインスト
 make mac-install REV=HEAD
 ```
 
-ビルドは分離した worktree で行われ、`~/.local/opt/unreal-agent/<rev>` に配置されます。`current` リンクがそこへ切り替わり、`~/.local/bin/unreal` が書き込まれます。新しい版、それが置き換えた版、実行中のプロセスが使っている版は残し、それ以外の版は削除します。
+ビルドは分離した worktree で行われ、`~/.local/opt/unreal-agent/<rev>` に配置されます。`current` リンクがそこへ切り替わり、`~/.local/bin/unreal` と `~/.local/bin/unreal-mobile` が書き込まれます。新しい版、それが置き換えた版、実行中のプロセスが使っている版は残し、それ以外の版は削除します。
 
 `~/.local/bin` が `PATH` に無い場合は、表示された1行を `~/.zshrc` に追加してシェルを開き直します。
 

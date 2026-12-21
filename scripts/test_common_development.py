@@ -100,6 +100,7 @@ class CommonDevelopmentTests(unittest.TestCase):
                 else:
                     self.assertIn("最初の入力にもログイン方法", output)
 
+    @LINUX_ONLY
     def test_opencode_key_registration_uses_default_state_for_empty_xdg(self):
         self.env["XDG_STATE_HOME"] = ""
         key = self.home / "go.key"
@@ -118,6 +119,7 @@ class CommonDevelopmentTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
         self.assertNotIn("synthetic-go-key", json.dumps(settings) + self.install_output.getvalue())
 
+    @LINUX_ONLY
     def test_installer_and_all_launches_share_credentials_and_role_models(self):
         for xdg in (None, "", str(self.home / "custom state")):
             with self.subTest(xdg=xdg):
@@ -145,6 +147,7 @@ class CommonDevelopmentTests(unittest.TestCase):
                         self.assertNotIn("synthetic-go-key", str(command))
                 self.assertEqual(len(states), 3)
 
+    @LINUX_ONLY
     def test_api_keys_require_explicit_sources_and_persist_references_only(self):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "ambient-fake-key", "ANTHROPIC_API_KEY": "ambient-fake-key"}):
             self.assertEqual(common.api_key_sources(self.args, None), {})
@@ -185,6 +188,7 @@ class CommonDevelopmentTests(unittest.TestCase):
         with self.assertRaises(pilot.PilotError):
             common.api_key_sources(self.args, None)
 
+    @LINUX_ONLY
     def test_api_key_registration_adds_to_existing_runtime_without_selecting_it(self):
         settings = self.install()
         workspace = self.repo()
@@ -287,6 +291,51 @@ class CommonDevelopmentTests(unittest.TestCase):
         target.chmod(0o700)
         result = subprocess.run([str(command), "subagent", "show", "child id"], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), ["subagent", "show", "child id"])
+
+    @LINUX_ONLY
+    def test_mobile_launcher_installs_updates_and_preserves_unrelated(self):
+        folder = self.home / ".local/bin"
+        folder.mkdir(parents=True, mode=0o700)
+        command = folder / "unreal-mobile"
+        unrelated = b"#!/bin/bash\necho unrelated\n"
+        command.write_bytes(unrelated)
+        command.chmod(0o700)
+        self.install()
+        self.assertTrue((folder / "unreal-agent").is_file())
+        self.assertEqual(command.read_bytes(), unrelated)
+        command.unlink()
+        settings = self.install()
+        self.assertEqual(command.read_bytes(), common.mobile_wrapper(Path(settings["BinaryDirectory"])))
+        self.assertEqual(command.stat().st_mode & 0o777, 0o700)
+        # Publish a new kit identity through the actual install path.
+        (self.package / "SHA256SUMS").write_bytes(b"new kit identity\n")
+        updated = self.install()
+        self.assertNotEqual(settings["BinaryDirectory"], updated["BinaryDirectory"])
+        self.assertEqual(command.read_bytes(), common.mobile_wrapper(Path(updated["BinaryDirectory"])))
+        self.assertEqual(command.stat().st_mode & 0o777, 0o700)
+        command.write_bytes(unrelated)
+        command.chmod(0o700)
+        self.install()
+        self.assertTrue((folder / "unreal-agent").is_file())
+        self.assertEqual(command.read_bytes(), unrelated)
+
+        command.unlink()
+        command.symlink_to(folder / "unrelated")
+        self.install()
+        self.assertTrue(command.is_symlink())
+        self.assertFalse((folder / "unrelated").exists())
+
+    @LINUX_ONLY
+    def test_mobile_launcher_runs_agent_mobile(self):
+        settings = self.install()
+        command = self.home / ".local/bin/unreal-mobile"
+        target = Path(settings["BinaryDirectory"]) / "unreal-agent"
+        target.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        target.chmod(0o700)
+        for args in ((), ("setup",), ("pair", "phone id")):
+            with self.subTest(args=args):
+                result = subprocess.run([str(command), *args], capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.splitlines(), ["mobile", *args])
 
     @LINUX_ONLY
     def test_install_keeps_current_previous_and_running_version(self):

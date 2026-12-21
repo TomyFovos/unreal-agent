@@ -41,6 +41,7 @@ type permissionWatchResult struct {
 	connection   permission.ControlConnection
 	snapshot     *permission.ModeSnapshot
 	disconnected bool
+	unsupported  bool
 }
 
 type Config struct {
@@ -400,6 +401,7 @@ func Run(ctx context.Context, c Config) error {
 	// command picker's choice is typed into the editor and submitted.
 	queued := make(chan Key, 1)
 	var permissionConnection permission.ControlConnection
+	var permissionUnsupported bool
 	var permissionGeneration string
 	var selectionGeneration string
 	var selectionRevision uint64
@@ -478,6 +480,10 @@ func Run(ctx context.Context, c Config) error {
 				cancelPermission()
 				cancelPermission = nil
 				permissionConnection = permission.ControlConnection{}
+				permissionUnsupported = false
+				if u.Picker != nil && u.Picker.Kind == "permission-unsupported" {
+					u.Picker = nil
+				}
 				permissionGeneration, u.PermissionDismissed = "", ""
 			}
 			if c.WatchPermissions != nil && s.Connected && s.Running && !s.Permissions.Stopped && s.Generation != "" && cancelPermission == nil {
@@ -489,6 +495,14 @@ func Run(ctx context.Context, c Config) error {
 			u.Picker = refreshPermissionPicker(u.Picker, s)
 			if u.analysis == nil && s.Running && s.Permissions.Enabled && !s.Permissions.Stopped && len(s.Permissions.Pending) > 0 && s.Permissions.Pending[0].ID != u.PermissionDismissed && u.Picker == nil && u.Sheet == nil && !u.Busy && strings.TrimSpace(editor.Text()) == "" {
 				u.Picker = operationPermissionConfirmation(s, s.Permissions.Pending[0])
+			}
+			if permissionUnsupported && u.Picker != nil && u.Picker.permissionSelection != nil {
+				// The menu can already be open when the Host replies.
+				// Don't reopen an unsupported prompt on every Escape.
+				if u.Picker.Kind == "permission-once" {
+					u.PermissionDismissed = u.Picker.permissionSelection.operation.ID
+				}
+				u.Picker = &Picker{Kind: "permission-unsupported", Title: "権限", Hint: "この Host は複数端末での権限操作に対応していません。Host を更新してください"}
 			}
 			files.sync(s, &u, &editor)
 			streaming := draftPhase(s.Progress) && !s.Progress.Done
@@ -601,6 +615,7 @@ func Run(ctx context.Context, c Config) error {
 				}
 				continue
 			}
+			permissionUnsupported = result.unsupported
 			if result.disconnected {
 				permissionConnection = permission.ControlConnection{}
 				dirty = true
@@ -673,7 +688,7 @@ func Run(ctx context.Context, c Config) error {
 				dirty = true
 				continue
 			}
-			if result.permissionSnapshot != nil {
+			if result.permissionSnapshot != nil && result.err == nil {
 				m.setPermissions(result.permissionGeneration, *result.permissionSnapshot)
 			}
 			if result.retry != nil {
@@ -697,6 +712,10 @@ func Run(ctx context.Context, c Config) error {
 						provider = result.errorProvider
 					}
 					text := usertext.Failure("", result.err.Error(), provider)
+					var control *gateway.Error
+					if result.permissionGeneration != "" && errors.As(result.err, &control) && control.Code == "stale_permission_control" {
+						text = "権限や承認待ちが更新されました。/permissions で最新の内容を確認してください"
+					}
 					var exportErr *ExportError
 					if errors.As(result.err, &exportErr) {
 						text = "export failed: " + exportErr.Error()
@@ -1041,7 +1060,7 @@ func Run(ctx context.Context, c Config) error {
 							u.Picker = operationPermissionConfirmation(s, p.permissionSelection.Pending[p.Selection-3])
 							continue
 						}
-						mode := []permission.Mode{permission.ReadOnly, permission.Ask, permission.FullAccess}[p.Selection]
+						mode := permissionModes[p.Selection]
 						request := permissionConnection.Request
 						u.Picker = nil
 						start("changing Session permissions", func(ctx context.Context) commandResult {

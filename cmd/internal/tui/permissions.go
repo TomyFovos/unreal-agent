@@ -49,7 +49,8 @@ func watchPermissions(ctx context.Context, generation string, watch func(context
 				delay = time.Second
 			}
 		}
-		if ctx.Err() != nil || !send(permissionWatchResult{disconnected: true}) {
+		unsupported := errors.Is(err, errors.ErrUnsupported)
+		if ctx.Err() != nil || !send(permissionWatchResult{disconnected: true, unsupported: unsupported}) || unsupported {
 			return
 		}
 		var unavailable *gateway.Error
@@ -111,20 +112,26 @@ func refreshPermissionPicker(p *Picker, s Snapshot) *Picker {
 				return next
 			}
 		} else if p.Selection < 3 {
-			next := permissionPicker(s)
-			if old.Mode == current.Mode {
-				next.Selection = p.Selection
+			// On reconnect an untouched menu can follow the current mode.
+			// Never carry a different choice over to a new revision.
+			if len(old.Pending) == 0 && len(current.Pending) == 0 && permissionModes[p.Selection] == old.Mode {
+				return permissionPicker(s)
 			}
-			return next
-		} else if i := slices.Index(current.Pending, old.Pending[p.Selection-3]); i >= 0 {
-			next := permissionPicker(s)
-			next.Selection = i + 3
-			return next
+		} else {
+			if i := slices.Index(current.Pending, old.Pending[p.Selection-3]); i >= 0 {
+				next := permissionPicker(s)
+				next.Selection = i + 3
+				return next
+			}
 		}
+		// A mode change would revoke all pending operations, including ones
+		// that arrived while this menu was open. Require a fresh selection.
 	}
 	// A pending Enter must neither grant the next operation nor set a mode.
 	return &Picker{Kind: "permission-changed", Title: "確認対象が変わりました", Options: []string{"権限一覧に戻る"}}
 }
+
+var permissionModes = [...]permission.Mode{permission.ReadOnly, permission.Ask, permission.FullAccess}
 
 func permissionPicker(s Snapshot) *Picker {
 	p := &Picker{Kind: "permissions", Title: "Permissions · " + s.Permissions.Mode.Label(), Hint: "権限を選んでください", permissionSelection: permissionView(s), Options: []string{"Read Only · 読むだけ", "Ask · 書き込みと実行の前に確認", "Full Access · 確認なし。OS の隔離ではありません"}}

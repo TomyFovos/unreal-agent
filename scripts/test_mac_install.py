@@ -66,6 +66,10 @@ class MacInstallTests(unittest.TestCase):
     def wrapper(self):
         return self.local_bin / "unreal"
 
+    @property
+    def mobile_wrapper(self):
+        return self.local_bin / "unreal-mobile"
+
     def path(self, local_bin=False):
         parts = [str(self.tools)]
         if local_bin:
@@ -247,6 +251,58 @@ class MacInstallTests(unittest.TestCase):
         self.assertFalse(self.current.is_symlink())
         self.assertEqual(list(path.name for path in self.tmpdir.iterdir()), [])
         self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_mobile_wrapper_is_written_with_mode_marker_and_mobile_exec(self):
+        revision = self.commit("mobile-write")
+        self.install(revision, local_bin=True)
+        self.assertTrue(self.mobile_wrapper.is_file())
+        self.assertEqual(stat.S_IMODE(self.mobile_wrapper.stat().st_mode), 0o755)
+        content = self.mobile_wrapper.read_text()
+        self.assertIn("unreal-agent wrapper", content)
+        self.assertIn('exec "$OPT/$(readlink "$OPT/current")/unreal-agent" mobile "$@"', content)
+        self.assertEqual(content, "#!/bin/sh\n"
+                         "# unreal-agent wrapper: exec the current version's mobile bridge, resolved before the link moves\n"
+                         'OPT="$HOME/.local/opt/unreal-agent"\n'
+                         'exec "$OPT/$(readlink "$OPT/current")/unreal-agent" mobile "$@"\n')
+        self.assertEqual(list(path.name for path in self.tmpdir.iterdir()), [])
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_mobile_wrapper_runs_current_version_mobile_bridge(self):
+        first = self.commit("mobile-1")
+        second = self.commit("mobile-2")
+        self.install(first, local_bin=True)
+        self.assertTrue(self.mobile_wrapper.is_file())
+        self.install(second, local_bin=True)
+        self.fake_agent(first[:7])
+        self.fake_agent(second[:7])
+        self.assertEqual(os.readlink(self.current), second[:7])
+        result = subprocess.run([str(self.mobile_wrapper), "setup", "--port", "8788"],
+                                env=self.env_for(local_bin=True),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], "agent " + second[:7])
+        self.assertEqual(lines[1], "mobile")
+        self.assertEqual(lines[2:], ["setup", "--port", "8788"])
+        self.assertEqual(list(path.name for path in self.tmpdir.iterdir()), [])
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_foreign_mobile_wrapper_is_preserved_on_install(self):
+        self.local_bin.mkdir(parents=True)
+        self.mobile_wrapper.write_text("#!/bin/sh\necho owned by another program\n")
+        self.mobile_wrapper.chmod(0o755)
+        before = self.mobile_wrapper.read_bytes()
+        revision = self.commit("foreign-mobile")
+        result = self.install(revision, local_bin=True)
+        self.assertIn("Keeping", result.stderr)
+        self.assertEqual(self.mobile_wrapper.read_bytes(), before)
+        self.assertTrue(self.wrapper.is_file())
+        self.assertTrue(self.current.is_symlink())
+        self.mobile_wrapper.unlink()
+        self.mobile_wrapper.symlink_to("unrelated")
+        self.install(revision, local_bin=True)
+        self.assertTrue(self.mobile_wrapper.is_symlink())
+        self.assertFalse((self.local_bin / "unrelated").exists())
 
 
 if __name__ == "__main__":

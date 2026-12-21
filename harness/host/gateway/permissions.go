@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"github.com/unreallabsai/unreal-agent/harness/permission"
 	"github.com/unreallabsai/unreal-agent/harness/session"
 	"io"
@@ -41,8 +42,12 @@ func servePermissions(w http.ResponseWriter, r *http.Request, c Config) {
 	}
 	var reply permission.ControlReply
 	switch p.Action {
-	case "watch":
-		key, release := control.AcquireControl()
+	case "watch", "observe":
+		acquire := control.AcquireControl
+		if p.Action == "observe" {
+			acquire = control.ObserveControl
+		}
+		key, release := acquire()
 		defer release()
 		for {
 			snapshot, changed := control.Watch()
@@ -75,7 +80,7 @@ func servePermissions(w http.ResponseWriter, r *http.Request, c Config) {
 }
 
 func validPermissionRequest(p permission.ControlRequest) bool {
-	if p.Action == "watch" {
+	if p.Action == "watch" || p.Action == "observe" {
 		return p.Lease == "" && p.Expected == 0 && p.Mode == "" && p.Operation == "" && !p.Allow
 	}
 	if len(p.Lease) != 64 || p.Expected == 0 {
@@ -90,12 +95,27 @@ func validPermissionRequest(p permission.ControlRequest) bool {
 	return false
 }
 
-// PermissionWatch holds a private local control lease only for this attachment.
-// Dropping it invalidates replies and refuses pending unapproved operations;
-// already approved Full Access remains valid within the same Host Session.
+// WatchPermissions preserves the exclusive, preemptive lease for existing clients.
 func (c *Client) WatchPermissions(ctx context.Context, id session.ID, generation string) (permission.ControlConnection, error) {
+	return c.permissionStream(ctx, id, generation, "watch")
+}
+
+// ObservePermissions subscribes without taking control. On Request, the Host
+// checks the displayed generation and revision and hands off control atomically.
+func (c *Client) ObservePermissions(ctx context.Context, id session.ID, generation string) (permission.ControlConnection, error) {
+	connection, err := c.permissionStream(ctx, id, generation, "observe")
+	var failure *Error
+	if errors.As(err, &failure) && (failure.Code == "invalid_permission_control" || failure.Code == "unknown_method") {
+		// An older Host can offer only a preemptive lease. Falling back would
+		// silently disconnect an existing user's control.
+		return permission.ControlConnection{}, errors.ErrUnsupported
+	}
+	return connection, err
+}
+
+func (c *Client) permissionStream(ctx context.Context, id session.ID, generation, action string) (permission.ControlConnection, error) {
 	child, cancel := context.WithCancel(ctx)
-	response, scanner, err := c.connect(child, "permissions", request{ID: id, Generation: generation, Permission: &permission.ControlRequest{Action: "watch"}})
+	response, scanner, err := c.connect(child, "permissions", request{ID: id, Generation: generation, Permission: &permission.ControlRequest{Action: action}})
 	if err != nil {
 		cancel()
 		return permission.ControlConnection{}, err

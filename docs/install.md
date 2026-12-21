@@ -77,7 +77,7 @@ Hosts with a live runtime file reread the setting at child admission and while w
 
 ### What Gets Installed
 
-- **Commands:** `~/.local/bin/unreal` and `~/.local/bin/unreal-agent`
+- **Commands:** `~/.local/bin/unreal`, `~/.local/bin/unreal-agent`, and `~/.local/bin/unreal-mobile` (mobile bridge entry point; `unreal-mobile setup` registers autostart, see [Mobile Bridge](mobile.md))
 - **Shell helper:** `~/.config/unreal-agent-common/path.sh` (sourced automatically in new Bash shells; adds `~/.local/bin` to `PATH` and defines the `ucd` helper function)
 - **Workspace root:** Automatically set to the current Git worktree root, or the current directory if outside Git.
 
@@ -91,7 +91,7 @@ On macOS, install a revision from this Git checkout (`REV` is required; it can b
 make mac-install REV=HEAD
 ```
 
-The build runs in a detached worktree and installs to `~/.local/opt/unreal-agent/<rev>`; the `current` link is switched to it and `~/.local/bin/unreal` is written. The current version, the version it replaced and any version a running process still uses are kept; other versions are removed.
+The build runs in a detached worktree and installs to `~/.local/opt/unreal-agent/<rev>`; the `current` link is switched to it and `~/.local/bin/unreal` and `~/.local/bin/unreal-mobile` are written. The current version, the version it replaced and any version a running process still uses are kept; other versions are removed.
 
 If `~/.local/bin` is not in `PATH`, add the printed line to `~/.zshrc` and reopen the shell:
 

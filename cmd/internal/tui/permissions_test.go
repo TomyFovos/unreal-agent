@@ -353,3 +353,44 @@ func TestRunPermissionWatchRecoversWhileOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestPermissionModeRequiresNewSelectionAfterRemoteChange(t *testing.T) {
+	s := Snapshot{Generation: "one", Permissions: permission.ModeSnapshot{Enabled: true, Mode: permission.Ask, Revision: 4}}
+	picker := permissionPicker(s)
+	picker.Selection = 2
+	for _, change := range []string{"mode", "pending", "revision"} {
+		next := s
+		next.Permissions.Revision++
+		switch change {
+		case "mode":
+			next.Permissions.Mode = permission.ReadOnly
+		case "pending":
+			next.Permissions.Pending = []permission.Pending{{ID: "new", Tool: "Write"}}
+		}
+		changed := refreshPermissionPicker(picker, next)
+		if changed.Kind != "permission-changed" || permissionGrants(changed) {
+			t.Errorf("%s change kept an old Full Access choice actionable: %+v", change, changed)
+		}
+	}
+}
+
+func TestPermissionWatchOlderHostDoesNotRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		keys, screen, done := runPermissionWatch(t, func(context.Context, string) (permission.ControlConnection, error) {
+			attempts.Add(1)
+			return permission.ControlConnection{}, errors.ErrUnsupported
+		})
+		defer stopHumanUI(t, keys, done)
+		keys <- Key{Text: "/permissions"}
+		keys <- Key{Name: "enter"}
+		synctest.Wait()
+		keys <- Key{Name: "enter"}
+		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if attempts.Load() != 1 || !strings.Contains(screen.text(), "Host を更新してください") {
+			t.Fatal("unsupported old Host was retried or not explained", attempts.Load(), screen.text())
+		}
+	})
+}
