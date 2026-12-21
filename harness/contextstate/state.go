@@ -75,6 +75,7 @@ type Entries[T any] struct {
 type Session struct {
 	Evidence
 	ID             string    `json:"id,omitempty"`
+	Parent         string    `json:"parent,omitempty"`
 	Started        time.Time `json:"started,omitzero"`
 	PermissionMode string    `json:"permission_mode,omitempty"`
 	Provider       string    `json:"provider,omitempty"`
@@ -323,14 +324,15 @@ type Question struct {
 
 type Artifact struct {
 	Evidence
-	Path         string         `json:"path"`
-	LastWriter   string         `json:"last_writer"`
-	TS           time.Time      `json:"ts"`
-	Locator      record.Locator `json:"locator"`
-	Note         string         `json:"note,omitempty"`
-	After        uint64         `json:"after,omitzero"`
-	SelfWrite    *position      `json:"self_write,omitzero"`
-	ChildWriters []string       `json:"child_writers,omitempty"`
+	Path              string         `json:"path"`
+	LastWriter        string         `json:"last_writer"`
+	TS                time.Time      `json:"ts"`
+	Locator           record.Locator `json:"locator"`
+	Note              string         `json:"note,omitempty"`
+	After             uint64         `json:"after,omitzero"`
+	SelfWrite         *position      `json:"self_write,omitzero"`
+	SelfWriteRebuilds int            `json:"self_write_rebuilds,omitzero"`
+	ChildWriters      []string       `json:"child_writers,omitempty"`
 }
 
 type IssueStatus string
@@ -379,9 +381,10 @@ type Usage struct {
 
 type Boundary struct {
 	Evidence
-	TS           time.Time      `json:"ts"`
-	WindowTokens *uint64        `json:"window_tokens,omitempty"`
-	Locator      record.Locator `json:"locator"`
+	ChildArtifactWindows int            `json:",omitzero"` // replay the retention used by this rebuild
+	TS                   time.Time      `json:"ts"`
+	WindowTokens         *uint64        `json:"window_tokens,omitempty"`
+	Locator              record.Locator `json:"locator"`
 }
 
 type BoundaryRecords struct {

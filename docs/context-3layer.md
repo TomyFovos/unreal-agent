@@ -37,6 +37,10 @@ The writer and replay derive machine events from the same canonical inputs, resp
 
 Artifact paths come from changed files in Finish reports and successful write receipts. An explicit capture links a stored version of a file. File contents are available from that version or through the normal file read tools.
 
+Writing the same path again restarts its retention period. Reads, elapsed time and summary views leave it unchanged. Paths also stay eligible while a child writer is active or its report is awaiting acceptance. Look up retired paths through `rec:<session>/context/artifacts`. This policy neither deletes files nor backs up file contents.
+
+The L2 copy keeps the latest automatic `permission_routed` event per tool, child handle and rule. Individual decisions remain accessible through `state show` and the original history.
+
 The log preserves unknown event versions and kinds for a future reader. The reducer applies the versions and kinds it understands. `state show` and `StateShow` read the latest L2 on demand.
 
 ## Rebuild the Responses request window
@@ -56,6 +60,7 @@ These keys are under `Context` in `runtime.json`.
 | `WindowThresholdTokens` | `200000` | Positive W for the first rebuild and for the growth between rebuilds, in the tokens the provider reports. |
 | `PostRebuildRatio` | `0.5` | Fraction of W for the rebuilt input, strictly between 0 and 1. |
 | `L2TargetTokens` | `5000` | Token budget for the state copy within the rebuild target. Source-backed entries that exceed the budget remain available in L3. |
+| `ChildArtifactWindows` | `1` | Number of upcoming rebuilds that keep a child’s own writes eligible for L2. Omitted or zero means one. Negative values are invalid. |
 | `RecentEventCount` | `0` | Use events since the previous boundary. At the first boundary, use events since the start of the active human request. A positive value selects the latest N for the copy. The full event history remains available. |
 | `ToolOutputExcerptChars` | `0` | Use the existing tool display allowance. A positive value sets the combined head and tail size in Unicode characters for each text part. |
 | `CacheRewarmMinutes` | `0` | Disabled at zero. After this many idle minutes, the next regular request may rebuild early if the window has grown by at least the rebuild target and rebuilding reduces input. No extra API calls. Excludes conversations managed inside a CLI. |

@@ -301,7 +301,7 @@ func (b *builder) prepareWindow(ctx context.Context, persist func(sessionstore.C
 			Kind: sessionstore.ContextWindowStart, Header: header,
 			Provider: b.provider, Model: b.request.Model.ID,
 			Window: &sessionstore.WindowBoundary{ToolOutputExcerptChars: config.ToolOutputExcerptChars, CacheRewarmMinutes: config.CacheRewarmMinutes,
-				ThresholdTokens: threshold, L2TargetTokens: config.L2TargetTokens, RecentEventLimit: &config.RecentEventCount},
+				ThresholdTokens: threshold, L2TargetTokens: config.L2TargetTokens, ChildArtifactWindows: max(1, config.ChildArtifactWindows), RecentEventLimit: &config.RecentEventCount},
 		})
 	}
 
@@ -315,7 +315,7 @@ func (b *builder) prepareWindow(ctx context.Context, persist func(sessionstore.C
 	if err != nil {
 		return false, err
 	}
-	state, seq, err := b.windowState(ctx, config.RecentEventCount)
+	state, seq, err := b.windowState(ctx, config)
 	if err != nil {
 		return false, err
 	}
@@ -439,7 +439,7 @@ func (b *builder) prepareWindow(ctx context.Context, persist func(sessionstore.C
 			Estimator: estimator.Profile(), ThresholdTokens: threshold, RebuildTargetTokens: target,
 			HeaderTokens: &headTokens, MinimumExceedsTarget: minimumExceedsTarget,
 			L2Tokens: head - headTokens, L2TargetTokens: config.L2TargetTokens,
-			RecentEvents: recent, CacheRewarmMinutes: config.CacheRewarmMinutes, Pending: &pending,
+			RecentEvents: recent, ChildArtifactWindows: max(1, config.ChildArtifactWindows), CacheRewarmMinutes: config.CacheRewarmMinutes, Pending: &pending,
 			RecentEventLimit:       &config.RecentEventCount,
 			ToolOutputExcerptChars: excerpt, SnapshotSequence: seq,
 			Tail: tailStats,

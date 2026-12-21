@@ -25,7 +25,7 @@ func TestWindowStateShowsDoneWhileIdle(t *testing.T) {
 	f.b.SetWindowSource("s", func(context.Context) (contextstate.State, sessionstore.Sequence, error) {
 		return state, f.sequence, nil
 	})
-	copied, seq, err := f.b.windowState(t.Context(), 0)
+	copied, seq, err := f.b.windowState(t.Context(), f.b.contextConfig.ForRole(f.b.provider, f.b.contextRole))
 	if err != nil || seq != f.sequence {
 		t.Fatal(err, seq)
 	}

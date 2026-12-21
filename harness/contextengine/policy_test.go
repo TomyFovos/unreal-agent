@@ -214,3 +214,34 @@ func TestContextConfigFileKeepsLastValidPolicy(t *testing.T) {
 		t.Fatalf("removing the override did not restore defaults: %+v", got)
 	}
 }
+
+func TestChildArtifactWindowPolicy(t *testing.T) {
+	var config Config
+	if err := json.Unmarshal([]byte(`{"ChildArtifactWindows":3,"Roles":{"lead":{"ChildArtifactWindows":2}},"Routes":{"claude":{"ChildArtifactWindows":4,"Roles":{"lead":{"ChildArtifactWindows":0}}}}}`), &config); err != nil {
+		t.Fatal(err)
+	}
+	config, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		provider, role string
+		want           int
+	}{
+		{"other", "", 3}, {"other", "lead", 2}, {"claude", "", 4}, {"claude", "lead", 1},
+	} {
+		p := config.PoliciesForRole(tc.role).ForProvider(tc.provider)
+		if p.ChildArtifactWindows != tc.want {
+			t.Errorf("%+v: recorded %d", tc, p.ChildArtifactWindows)
+		}
+	}
+	for _, s := range []string{`{"ChildArtifactWindows":-1}`, `{"Roles":{"lead":{"ChildArtifactWindows":-1}}}`, `{"Routes":{"claude":{"ChildArtifactWindows":-1}}}`} {
+		var bad Config
+		if err := json.Unmarshal([]byte(s), &bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bad.Resolve(); err == nil {
+			t.Errorf("accepted invalid policy %s", s)
+		}
+	}
+}

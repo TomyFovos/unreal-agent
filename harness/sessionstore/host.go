@@ -235,6 +235,7 @@ type ContextPolicies struct {
 }
 
 type WindowPolicy struct {
+	ChildArtifactWindows                                          int `json:",omitzero"`
 	WindowThresholdTokens, L2TargetTokens                         int64
 	PostRebuildRatio                                              float64
 	RecentEventCount, ToolOutputExcerptChars, CacheRewarmMinutes  int
@@ -251,6 +252,7 @@ func (p ContextPolicies) ForProvider(provider string) WindowPolicy {
 // WindowBoundary measures a committed rebuild. The projection is in Text,
 // Through and Retained. The first request refers to this record in its Turn.
 type WindowBoundary struct {
+	ChildArtifactWindows   int      `json:",omitzero"` // recorded for deterministic child artifact retention on replay
 	Causes                 []string `json:",omitzero"`
 	BeforeTokens           int64
 	AfterTokens            int64

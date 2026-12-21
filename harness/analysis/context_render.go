@@ -221,12 +221,16 @@ func contextTables(r *ContextMeasurements) []contextTable {
 }
 
 func policyRows(p sessionstore.WindowPolicy) [][2]string {
-	return [][2]string{
+	rows := [][2]string{
 		{"W", fmt.Sprint(p.WindowThresholdTokens)}, {"Post-rebuild ratio", fmt.Sprint(p.PostRebuildRatio)}, {"L2 target", fmt.Sprint(p.L2TargetTokens)},
 		{"Recent events", fmt.Sprint(p.RecentEventCount)}, {"Tool excerpt characters", fmt.Sprint(p.ToolOutputExcerptChars)},
 		{"Cache rewarm minutes", fmt.Sprint(p.CacheRewarmMinutes)}, {"Input cap", fmt.Sprint(p.InputBudget)}, {"Fallback window", fmt.Sprint(p.FallbackWindow)},
 		{"Response reserve", fmt.Sprint(p.ResponseReserve)}, {"Protocol reserve", fmt.Sprint(p.ProtocolReserve)},
 	}
+	if p.ChildArtifactWindows > 0 {
+		rows = append(rows, [2]string{"Child artifact carry-over (rebuilds)", fmt.Sprint(p.ChildArtifactWindows)})
+	}
+	return rows
 }
 
 func scopeTables(title string, scope ContextScope) []contextTable {

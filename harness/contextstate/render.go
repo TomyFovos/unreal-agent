@@ -54,13 +54,35 @@ func (c Child) ended() bool {
 	return c.State == ChildFinished || c.State == ChildFailed || c.State == ChildCancelled
 }
 
-func (s State) activeArtifact(v Artifact) bool {
-	if v.SelfWrite == nil && v.LastWriter == "self" {
-		v.SelfWrite = &position{After: v.After, TS: v.TS}
+func (v Artifact) selfWrite() *position {
+	// Old projections can have only LastWriter. Once the carry has expired
+	// a live co-writer can still hold the row; don't revive the old self write.
+	if v.SelfWrite == nil && v.LastWriter == "self" && v.SelfWriteRebuilds == 0 {
+		return &position{After: v.After, TS: v.TS}
 	}
-	if v.SelfWrite != nil {
+	return v.SelfWrite
+}
+
+func (v *Artifact) carrySelfWrite(limit int) {
+	write := v.selfWrite()
+	if write == nil {
+		return
+	}
+	if v.SelfWriteRebuilds >= limit {
+		v.SelfWrite = nil
+		return
+	}
+	v.SelfWrite = write
+	v.SelfWriteRebuilds++
+}
+
+func (s State) activeArtifact(v Artifact) bool {
+	if write := v.selfWrite(); write != nil {
+		if s.Session.Parent != "" {
+			return true
+		}
 		boundary := s.Metrics.LastBoundary
-		if boundary == nil || v.SelfWrite.since(position{After: itemSequence(boundary.Locator), TS: boundary.TS}) {
+		if boundary == nil || write.since(position{After: itemSequence(boundary.Locator), TS: boundary.TS}) {
 			return true
 		}
 	}
@@ -76,6 +98,16 @@ func (s State) activeArtifact(v Artifact) bool {
 // Render projects the current state for StateShow. The replay state still
 // holds the evidence and lets an explicit review or answer link an older record.
 func (s State) Render(recentLimit int) State {
+	return s.render(recentLimit, 0)
+}
+
+func (s State) render(recentLimit, childWindows int) State {
+	forWindow := childWindows > 0
+	if b := s.Metrics.LastBoundary; b != nil && b.ChildArtifactWindows != 0 {
+		shown := *b
+		shown.ChildArtifactWindows = 0
+		s.Metrics.LastBoundary = &shown
+	}
 	start, active := s.activeRequest()
 	s.Children.Current = maps.Clone(s.Children.Current)
 	s.Children.ByEnding = slices.Clone(s.Children.ByEnding)
@@ -92,12 +124,16 @@ func (s State) Render(recentLimit int) State {
 
 	s.Artifacts.Current = maps.Clone(s.Artifacts.Current)
 	for path, artifact := range s.Artifacts.Current {
+		if forWindow && s.Session.Parent != "" {
+			artifact.carrySelfWrite(childWindows)
+		}
 		if !s.activeArtifact(artifact) {
 			delete(s.Artifacts.Current, path)
 			s.Artifacts.Processed.Count++
 			continue
 		}
 		artifact.After, artifact.SelfWrite, artifact.ChildWriters = 0, nil, nil
+		artifact.SelfWriteRebuilds = 0
 		s.Artifacts.Current[path] = artifact
 	}
 
@@ -126,7 +162,12 @@ func (s State) Render(recentLimit int) State {
 
 	var recent []RecentEvent
 	if recentLimit > 0 {
-		recent = slices.Clone(s.RecentEvents[max(0, len(s.RecentEvents)-recentLimit):])
+		events := s.RecentEvents
+		if forWindow {
+			recent = compactPermissionRouted(events, recentLimit)
+		} else {
+			recent = slices.Clone(events[max(0, len(events)-recentLimit):])
+		}
 	} else {
 		if boundary := s.Metrics.LastBoundary; boundary != nil {
 			start = position{After: itemSequence(boundary.Locator), TS: boundary.TS}
@@ -142,6 +183,9 @@ func (s State) Render(recentLimit int) State {
 					recent = append(recent, event)
 				}
 			}
+		}
+		if forWindow {
+			recent = compactPermissionRouted(recent, 0)
 		}
 	}
 	for i := range recent {
@@ -160,9 +204,41 @@ func (s State) Render(recentLimit int) State {
 	return s
 }
 
+// compactPermissionRouted keeps only the latest automatic permission event per
+// tool, handle and rule. Model-facing L2 uses it so routine permissions do not
+// crowd out other recent events.
+func compactPermissionRouted(events []RecentEvent, limit int) []RecentEvent {
+	type key struct{ line, handle, rule string }
+	seen := make(map[key]struct{})
+	var result []RecentEvent
+	// A bounded view only needs the suffix containing its last limit entries.
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		if ev.Kind == "permission_routed" {
+			k := key{ev.FirstLine, ev.Handle, ev.RuleID}
+			if _, exists := seen[k]; exists {
+				continue
+			}
+			seen[k] = struct{}{}
+		}
+		result = append(result, ev)
+		if len(result) == limit {
+			break
+		}
+	}
+	slices.Reverse(result)
+	return result
+}
+
 // RenderWindow adds historical report rows for the model's L2 selection.
 func (s State) RenderWindow(recentLimit int) State {
-	window := s.Render(recentLimit)
+	return s.RenderWindowWithRetention(recentLimit, 0)
+}
+
+// RenderWindowWithRetention previews the next window. Only a successful
+// WindowRebuilt will commit this carry to replay. Zero defaults to one.
+func (s State) RenderWindowWithRetention(recentLimit, childArtifactWindows int) State {
+	window := s.render(recentLimit, max(1, childArtifactWindows))
 	// Add rows after rendering so they don't make historical artifacts current.
 	for handle, child := range s.Children.Current {
 		if _, kept := window.Children.Current[handle]; !kept {

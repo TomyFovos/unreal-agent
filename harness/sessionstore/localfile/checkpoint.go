@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	restoreCheckpointVersion  = 6
+	restoreCheckpointVersion  = 7
 	restoreCheckpointInterval = 1024
 )
 

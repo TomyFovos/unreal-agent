@@ -79,6 +79,9 @@ func (p *analysisPainter) contextPolicies(c *analysis.ContextMeasurements) {
 			"  直近 %d · 抜粋 %d 字 · 再加温 %d 分 · 入力上限 %d · 既定窓 %d · 予約 %d + %d"),
 			policy.RecentEventCount, policy.ToolOutputExcerptChars, policy.CacheRewarmMinutes,
 			policy.InputBudget, policy.FallbackWindow, policy.ResponseReserve, policy.ProtocolReserve))
+		if policy.ChildArtifactWindows > 1 {
+			wrap(fmt.Sprintf(p.tr("  Child artifacts · %d rebuilds", "  子の成果物 · 再構築 %d 回まで保持"), policy.ChildArtifactWindows))
+		}
 	}
 	if len(c.ActivePolicies) > 0 {
 		p.section("Latest applied policy by route and role", "ルート・役割別の適用済みポリシー")

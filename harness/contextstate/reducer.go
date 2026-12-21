@@ -65,7 +65,36 @@ func (p *Projection) apply(e Event) error {
 	case SessionChanged:
 		return applyValue(e, func(v Session) {
 			v.Evidence = e.evidence(v.Evidence)
-			s.Session = v
+			merged := s.Session
+			if v.ID != "" {
+				merged.ID = v.ID
+			}
+			if v.Parent != "" {
+				merged.Parent = v.Parent
+			}
+			if !v.Started.IsZero() {
+				merged.Started = v.Started
+			}
+			if v.PermissionMode != "" {
+				merged.PermissionMode = v.PermissionMode
+			}
+			if v.Provider != "" {
+				merged.Provider = v.Provider
+			}
+			if v.Model != "" {
+				merged.Model = v.Model
+			}
+			if v.Effort != "" {
+				merged.Effort = v.Effort
+			}
+			if v.Directory != "" {
+				merged.Directory = v.Directory
+			}
+			if v.RepositoryHEAD != "" {
+				merged.RepositoryHEAD = v.RepositoryHEAD
+			}
+			merged.Evidence = v.Evidence
+			s.Session = merged
 		})
 	case RequestChanged:
 		return applyValue(e, func(v Request) { s.updateRequest(e, v) })
@@ -155,20 +184,22 @@ func (p *Projection) apply(e Event) error {
 				v.LastBoundary.Evidence = e.evidence(v.LastBoundary.Evidence, v.LastBoundary.Locator)
 			}
 			s.Metrics = v
-			p.settleArtifacts()
+			p.settleArtifacts(0)
 		})
 	case BoundaryObserved, WindowRebuilt:
 		return applyValue(e, func(v Boundary) {
 			v.Evidence = e.evidence(v.Evidence, v.Locator)
 			s.Metrics.LastBoundary = &v
+			windows := 0
 			if e.Kind == WindowRebuilt {
+				windows = max(1, v.ChildArtifactWindows)
 				count := uint64(1)
 				if s.Metrics.Rebuilds != nil {
 					count += *s.Metrics.Rebuilds
 				}
 				s.Metrics.Rebuilds = &count
 			}
-			p.settleArtifacts()
+			p.settleArtifacts(windows)
 		})
 	}
 	return nil
@@ -326,7 +357,7 @@ func (p *Projection) updateChild(e Event, update ChildUpdate) {
 		}
 		put(&p.SettledChildren, v.Handle, group)
 		s.Children.count(group, 1)
-		p.settleArtifacts()
+		p.settleArtifacts(0)
 	}
 }
 
@@ -445,7 +476,8 @@ func (p *Projection) updateArtifact(e Event, v Artifact) {
 	s := &p.State
 	v.Evidence = e.evidence(v.Evidence, v.Locator)
 	if earlier, exists := s.Artifacts.Current[v.Path]; exists {
-		v.SelfWrite, v.ChildWriters = earlier.SelfWrite, earlier.ChildWriters
+		v.SelfWrite, v.SelfWriteRebuilds = earlier.selfWrite(), earlier.SelfWriteRebuilds
+		v.ChildWriters = earlier.ChildWriters
 		s.Artifacts.Processed.addSources(earlier.Evidence)
 		if v.Note == "" {
 			v.Note = earlier.Note
@@ -460,6 +492,7 @@ func (p *Projection) updateArtifact(e Event, v Artifact) {
 	}
 	if v.LastWriter == "self" {
 		v.SelfWrite = &position{After: v.After, TS: v.TS}
+		v.SelfWriteRebuilds = 0
 	} else if _, current := s.Children.Current[v.LastWriter]; current && !slices.Contains(v.ChildWriters, v.LastWriter) {
 		v.ChildWriters = append(v.ChildWriters, v.LastWriter)
 	}
@@ -484,9 +517,14 @@ func (p *Projection) settleArtifact(v Artifact) {
 	c.Processed.addSources(v.Evidence)
 }
 
-func (p *Projection) settleArtifacts() {
+// Only a committed WindowRebuilt spends a carry. Summaries and child status
+// updates still run normal settlement without advancing the window.
+func (p *Projection) settleArtifacts(childWindows int) {
 	s := &p.State
 	for path, v := range s.Artifacts.Current {
+		if childWindows > 0 && s.Session.Parent != "" {
+			v.carrySelfWrite(childWindows)
+		}
 		if !s.activeArtifact(v) {
 			p.settleArtifact(v)
 			continue

@@ -95,7 +95,7 @@ func TestCompactWindowRetainsUnreadAndIndexedSettledChildren(t *testing.T) {
 	s.Children.Current = map[string]contextstate.Child{"active": {State: contextstate.ChildRunning}}
 	s.Decisions = map[string]contextstate.Decision{"latest": {Decision: "keep source", Locator: record.Item("fixture", 1)}}
 	f.b.SetWindowSource("fixture", func(context.Context) (contextstate.State, sessionstore.Sequence, error) { return s, 1, nil })
-	w, _, err := f.b.windowState(t.Context(), 0)
+	w, _, err := f.b.windowState(t.Context(), f.b.contextConfig.ForRole(f.b.provider, f.b.contextRole))
 	if err != nil {
 		t.Fatal(err)
 	}

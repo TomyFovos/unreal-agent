@@ -14,7 +14,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
 )
 
-func (b *builder) windowState(ctx context.Context, recentEventCount int) (contextstate.State, sessionstore.Sequence, error) {
+func (b *builder) windowState(ctx context.Context, config contextengine.Config) (contextstate.State, sessionstore.Sequence, error) {
 	var state contextstate.State
 	var seq sessionstore.Sequence
 	if b.windowSource.state != nil {
@@ -37,7 +37,7 @@ func (b *builder) windowState(ctx context.Context, recentEventCount int) (contex
 			delete(state.Requests.Current, id)
 		}
 	}
-	return state.RenderWindow(recentEventCount), seq, nil
+	return state.RenderWindowWithRetention(config.RecentEventCount, config.ChildArtifactWindows), seq, nil
 }
 
 func (b *builder) fitWindowState(state contextstate.State, heading string, target int64) (llm.Item, int, error) {

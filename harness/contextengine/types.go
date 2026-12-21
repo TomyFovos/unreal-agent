@@ -143,6 +143,7 @@ type Config struct {
 	WindowThresholdTokens, L2TargetTokens                         int64                  `json:",omitzero"`
 	PostRebuildRatio                                              float64                `json:",omitzero"`
 	RecentEventCount, ToolOutputExcerptChars, CacheRewarmMinutes  int                    `json:",omitzero"`
+	ChildArtifactWindows                                          int                    `json:",omitzero"`
 	Roles                                                         map[string]RouteConfig `json:",omitempty"`
 	Routes                                                        map[string]RouteConfig `json:",omitempty"`
 }
@@ -154,6 +155,7 @@ type RouteConfig struct {
 	WindowThresholdTokens, L2TargetTokens                         *int64                 `json:",omitzero"`
 	PostRebuildRatio                                              *float64               `json:",omitzero"`
 	RecentEventCount, ToolOutputExcerptChars, CacheRewarmMinutes  *int                   `json:",omitzero"`
+	ChildArtifactWindows                                          *int                   `json:",omitzero"`
 	Roles                                                         map[string]RouteConfig `json:",omitempty"`
 }
 

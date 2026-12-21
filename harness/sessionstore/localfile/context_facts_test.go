@@ -2,7 +2,9 @@ package localfile
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json/v2"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -387,4 +389,120 @@ func mustContextJSON(t *testing.T, value any) []byte {
 	raw, err := json.Marshal(value)
 	mustCheckpoint(t, err)
 	return raw
+}
+
+func TestChildSessionParentAndSelfArtifactsSurviveWindowBoundary(t *testing.T) {
+	ctx := t.Context()
+	store, parent, _ := newRestoreFixture(t)
+	child := identity.ChildID(parent, "child-op")
+	cfg := mustContextJSON(t, struct {
+		ParentID, ChildID session.ID
+		OperationID       operation.ID
+	}{parent, child, "child-op"})
+	_, err := store.CreateWithHostRecords(ctx, child, sessionstore.HostRecord{Version: 1, Kind: "configuration", Configuration: cfg})
+	mustCheckpoint(t, err)
+	op, job := contextJob(t, store, child, "write", "write", "native_file", map[string]string{"action": "write", "path": "artifact.md"})
+	step, err := operation.UpdateRemoteJob(op, job, operation.StatusAwaiting)
+	mustCheckpoint(t, err)
+	_, err = store.SaveOperationRecorded(ctx, child, *step.Operation)
+	mustCheckpoint(t, err)
+	job.Handle = []byte(`{"mutation":{"targets":[{"path":"artifact.md","code":"applied"}]}}`)
+	step, err = operation.UpdateRemoteJob(op, job, operation.StatusCompleted)
+	mustCheckpoint(t, err)
+	write, err := store.SaveOperationRecorded(ctx, child, *step.Operation)
+	mustCheckpoint(t, err)
+	mustCheckpoint(t, store.AppendHostRecord(ctx, child, sessionstore.HostRecord{Version: 1, Kind: sessionstore.HostContext,
+		Context: &sessionstore.ContextRecord{Kind: sessionstore.ContextWindowBoundary, Window: &sessionstore.WindowBoundary{AfterTokens: 50}}}))
+	current, err := store.ContextState(ctx, child)
+	mustCheckpoint(t, err)
+	if current.Session.Parent != string(parent) {
+		t.Fatalf("live Session.Parent = %q, want %q", current.Session.Parent, parent)
+	}
+	if got := current.Artifacts.Current["artifact.md"]; got.LastWriter != "self" || got.Locator != write {
+		t.Fatalf("live self artifact settled across boundary: %+v", current.Artifacts)
+	}
+	reopened, err := New(store.directory)
+	mustCheckpoint(t, err)
+	replayed, err := reopened.ContextState(ctx, child)
+	mustCheckpoint(t, err)
+	if replayed.Session.Parent != string(parent) || replayed.Artifacts.Current["artifact.md"].Locator != write {
+		t.Fatalf("replayed state lost parent or self artifact: parent=%q artifacts=%+v", replayed.Session.Parent, replayed.Artifacts)
+	}
+	if want, got := mustContextJSON(t, current), mustContextJSON(t, replayed); !bytes.Equal(want, got) {
+		t.Fatalf("live and replayed child state differ\nlive: %s\nreplay: %s", want, got)
+	}
+	if rendered := replayed.Render(0); rendered.Session.Parent != string(parent) || rendered.Artifacts.Current["artifact.md"].Locator != write {
+		t.Fatalf("rendered child state lost parent or self artifact: %+v", rendered)
+	}
+	// A version-6 checkpoint predates parent tracking. Replay must derive
+	// lineage from the original configuration even when it is in the prefix.
+	checkpointWriteHead(t, store, child)
+	path := store.checkpointPath(child)
+	data := readCheckpointFixtureFile(t, path)
+	var legacy restoreCheckpoint
+	mustCheckpoint(t, json.Unmarshal(data[:len(data)-sha256.Size], &legacy))
+	if legacy.Version <= 6 {
+		t.Fatalf("legacy projection version still accepted: %d", legacy.Version)
+	}
+	legacy.Version = 6
+	legacy.Context.State.Session.Parent = ""
+	encoded, err := encodeRestoreCheckpoint(legacy)
+	mustCheckpoint(t, err)
+	mustCheckpoint(t, os.WriteFile(path, encoded, 0600))
+	resume := func(hit bool) *Store {
+		t.Helper()
+		fresh, err := New(store.directory)
+		mustCheckpoint(t, err)
+		v, err := fresh.OpenCheckpointedRestoreView(ctx, child)
+		mustCheckpoint(t, err)
+		if got := v.index.savedSize != 0; got != hit {
+			t.Fatalf("checkpoint hit=%v, want %v", got, hit)
+		}
+		_, _, err = v.Take(ctx, child)
+		mustCheckpoint(t, err)
+		return fresh
+	}
+	migrated := resume(false)
+	after, err := migrated.ContextState(ctx, child)
+	mustCheckpoint(t, err)
+	if !bytes.Equal(mustContextJSON(t, current), mustContextJSON(t, after)) {
+		t.Fatal("old checkpoint changed the derived child state")
+	}
+	mustCheckpoint(t, migrated.SaveRestoreCheckpoint(child))
+	// A policy change to two windows retains the first write once more.
+	boundary := func(s *Store, windows int) {
+		t.Helper()
+		mustCheckpoint(t, s.AppendHostRecord(ctx, child, sessionstore.HostRecord{Version: 1, Kind: sessionstore.HostContext,
+			Context: &sessionstore.ContextRecord{Kind: sessionstore.ContextWindowBoundary, Window: &sessionstore.WindowBoundary{AfterTokens: 51, ChildArtifactWindows: windows}}}))
+	}
+	boundary(migrated, 2)
+	continued := resume(true)
+	state2, err := continued.ContextState(ctx, child)
+	mustCheckpoint(t, err)
+	if got := state2.Artifacts.Current["artifact.md"]; got.Locator != write {
+		t.Fatalf("recorded two-window policy lost write on resume: %+v", state2.Artifacts)
+	}
+	boundary(continued, 2)
+	state3, err := continued.ContextState(ctx, child)
+	mustCheckpoint(t, err)
+	if len(state3.Artifacts.Current) != 0 || state3.Artifacts.Processed.Count != 1 {
+		t.Fatalf("expired artifact was not settled: %+v", state3.Artifacts)
+	}
+	fresh, err := New(store.directory)
+	mustCheckpoint(t, err)
+	replay3, err := fresh.ContextState(ctx, child)
+	mustCheckpoint(t, err)
+	if !bytes.Equal(mustContextJSON(t, state3), mustContextJSON(t, replay3)) {
+		t.Fatal("settled artifacts differ after full replay")
+	}
+	query, err := fresh.OpenRecordQuery(ctx, child)
+	mustCheckpoint(t, err)
+	defer query.Close()
+	raw, err := query.ContextIndex("artifacts")
+	mustCheckpoint(t, err)
+	var sources []record.Locator
+	mustCheckpoint(t, json.Unmarshal(raw, &sources))
+	if !slices.Contains(sources, write) {
+		t.Fatalf("L3 sources %s do not include %s", raw, write)
+	}
 }
