@@ -153,6 +153,8 @@ If you use an existing Linux Docker Sandbox on Windows:
 
 For a Sandbox that uses UTC, add `--time-zone Asia/Tokyo` to the `development.sh` command in step 2, replacing `Asia/Tokyo` with your IANA time zone. The setting survives updates. A `TZ` value set in your launch shell takes precedence.
 
+To use the phone app with this Sandbox, see [Using the bridge with a Docker Sandbox](mobile.md#using-the-bridge-with-a-docker-sandbox).
+
 > **Reference:** Uses Docker's [`sbx cp`](https://docs.docker.com/reference/cli/sbx/cp/) and [`sbx exec`](https://docs.docker.com/reference/cli/sbx/exec/) commands against an existing Sandbox.
 
 ---

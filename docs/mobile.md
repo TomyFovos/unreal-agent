@@ -38,6 +38,40 @@ Both Linux and macOS support background registration over Tailscale:
 
 `uninstall` stops and removes the service registration while keeping Tailscale state and paired devices intact.
 
+## Using the bridge with a Docker Sandbox
+
+`setup` and `--tailscale` are made for a PC. A Docker Sandbox has no `systemd --user`, its default network rules block Tailscale, and a port published with `sbx port publish` does not reach a service that listens only on `127.0.0.1` inside the sandbox. Run Tailscale on the PC that hosts the sandbox instead, and forward a port to the bridge over the [SSH access built into Docker Sandboxes](https://docs.docker.com/ai/sandboxes/integrations/). The bridge stays on loopback, and the sandbox needs no extra network rule, published port or Tailscale key.
+
+```text
+phone <-> Tailscale (HTTPS) <-> PC: tailscale serve -> 127.0.0.1:8787 <-> SSH <-> sandbox: unreal-mobile on 127.0.0.1:8787
+```
+
+Run these commands on the PC. Replace `my-sandbox` and `Asia/Tokyo` with your own values.
+
+1. Set up SSH access to your sandboxes once:
+   ```bash
+   sbx setup ssh
+   ```
+2. Start the bridge and the port forward with one connection, and leave it open:
+   ```bash
+   ssh -T -o ExitOnForwardFailure=yes -L 127.0.0.1:8787:127.0.0.1:8787 my-sandbox.sbx "pkill -f '[u]nreal-agent mobile'; sleep 1; exec env TZ=Asia/Tokyo /home/agent/.local/bin/unreal-mobile"
+   ```
+   If the connection drops, run the same command again. It replaces the bridge that is still running in the sandbox. Hosts, Sessions and paired devices are kept.
+3. Serve the port to your own devices. Tailscale asks you to enable HTTPS certificates the first time, which records the PC's machine name in public certificate logs:
+   ```bash
+   tailscale serve --bg 8787
+   ```
+4. Pair the phone, using the URL that `tailscale serve status` shows:
+   ```bash
+   sbx exec -it my-sandbox /home/agent/.local/bin/unreal-mobile pair --url https://<pc>.<tailnet>.ts.net
+   ```
+
+- Connecting over SSH starts a stopped sandbox. If a script keeps the connection open, check `sbx ls` first so that it does not restart a sandbox you stopped.
+- Set `TZ` as shown when the sandbox runs on UTC. A Host started from the phone takes its time zone from the bridge, not from the `--time-zone` saved by the installer.
+- Use `tailscale serve`, not `tailscale funnel`, which publishes the bridge to the internet.
+
+Checked with Docker Sandboxes v0.54.1 on a Windows PC.
+
 ## Session Layouts and Boundaries
 
 - **Linux:** discovers Sessions from the common development kit layout (`~/.config/unreal-agent-common/` and `~/.local/state/unreal-agent-common/`).

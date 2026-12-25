@@ -153,6 +153,8 @@ Windows 上で既存の Linux Docker Sandbox を使っている場合は、以�
 
 Sandbox が UTC の場合は、手順 2 の `development.sh` に `--time-zone Asia/Tokyo` を追加します。日本以外では現地の IANA タイムゾーン名を指定します。設定は更新後も引き継がれ、起動シェルで `TZ` を指定するとそちらが優先されます。
 
+この Sandbox をスマートフォンから使う場合は、[Docker Sandbox で使うとき](mobile.md#docker-sandbox-で使うとき)を参照してください。
+
 > **参考:** 転送には Docker 公式の [`sbx cp`](https://docs.docker.com/reference/cli/sbx/cp/) と [`sbx exec`](https://docs.docker.com/reference/cli/sbx/exec/) を使用します（既存の Sandbox が対象であり、インストーラが Sandbox 自体を新規作成することはありません）。
 
 ---

@@ -38,6 +38,40 @@ Linux・macOS の両方で Tailscale 経由の常駐起動を登録できます�
 
 `uninstall` は自動起動の登録だけを解除・削除し、Tailscale の状態とペアリング済み端末は保持します。
 
+## Docker Sandbox で使うとき
+
+`setup` と `--tailscale` は PC 向けの機能です。Docker Sandbox には `systemd --user` がなく、既定の通信規則では Tailscale に接続できません。`sbx port publish` で公開したポートも、Sandbox 内の `127.0.0.1` だけで待ち受けるサービスには届きません。そこで、Sandbox を動かしている PC 側で Tailscale を使い、[Docker Sandboxes に標準で備わる SSH 接続](https://docs.docker.com/ai/sandboxes/integrations/)でブリッジへポートを転送します。ブリッジはループバックのままで、Sandbox に通信規則、公開ポート、Tailscale の鍵を追加する必要はありません。
+
+```text
+スマートフォン <-> Tailscale (HTTPS) <-> PC: tailscale serve -> 127.0.0.1:8787 <-> SSH <-> Sandbox: unreal-mobile (127.0.0.1:8787)
+```
+
+次のコマンドは PC で実行します。`my-sandbox` と `Asia/Tokyo` は自分の環境に合わせて置き換えてください。
+
+1. Sandbox への SSH 接続を設定します（初回だけ）。
+   ```bash
+   sbx setup ssh
+   ```
+2. 1 本の接続でブリッジの起動とポート転送を行い、開いたままにします。
+   ```bash
+   ssh -T -o ExitOnForwardFailure=yes -L 127.0.0.1:8787:127.0.0.1:8787 my-sandbox.sbx "pkill -f '[u]nreal-agent mobile'; sleep 1; exec env TZ=Asia/Tokyo /home/agent/.local/bin/unreal-mobile"
+   ```
+   接続が切れたら、同じコマンドをもう一度実行します。Sandbox 内に残っているブリッジは置き換わり、Host、Session、ペアリング済みの端末はそのまま残ります。
+3. 転送したポートを自分の端末に配信します。初回は Tailscale が HTTPS 証明書の有効化を求めます。有効にすると、PC の名前が公開の証明書記録に載ります。
+   ```bash
+   tailscale serve --bg 8787
+   ```
+4. `tailscale serve status` に出る URL を指定して、スマートフォンをペアリングします。
+   ```bash
+   sbx exec -it my-sandbox /home/agent/.local/bin/unreal-mobile pair --url https://<pc>.<tailnet>.ts.net
+   ```
+
+- SSH で接続すると、停止中の Sandbox が起動します。スクリプトで接続を保つ場合は、停止した Sandbox を起動しないよう、先に `sbx ls` で状態を確認してください。
+- Sandbox の時刻が UTC の場合は、上のように `TZ` を指定してください。スマートフォンから起動した Host は、インストール時に保存した `--time-zone` ではなく、ブリッジの時間帯を使います。
+- `tailscale funnel` はブリッジをインターネットに公開するため、`tailscale serve` を使ってください。
+
+Windows PC の Docker Sandboxes v0.54.1 で確認しています。
+
 ## Session の探索と設計境界
 
 - **Linux:** 共通開発キットのレイアウト（`~/.config/unreal-agent-common/`・`~/.local/state/unreal-agent-common/`）から Session を探索します。
