@@ -152,13 +152,23 @@ func selectableModels(list modelList) []listedModel {
 	return out
 }
 
+// promptLimit is where the CLI starts to summarize the conversation by itself.
+// Unreal asks for no context tier, so its sessions run in the default one.
+func promptLimit(info listedModel) int64 {
+	limit := info.Capabilities.Limits.MaxPromptTokens
+	if prices := info.Billing.TokenPrices; prices != nil && prices.MaxPromptTokens > 0 && (limit <= 0 || prices.MaxPromptTokens < limit) {
+		limit = prices.MaxPromptTokens
+	}
+	return max(0, limit)
+}
+
 // catalog maps the selectable models to Unreal's catalog. Efforts are the
 // model's own values that Unreal knows; the default is the model's when it
 // is one of them.
 func catalog(list modelList, now time.Time) modelcatalog.Catalog {
 	c := modelcatalog.Catalog{Source: "Copilot CLI models.list", Available: true, Authoritative: true, FetchedAt: now}
 	for _, info := range selectableModels(list) {
-		m := modelcatalog.Model{ID: info.ID, Name: info.Name, ContextWindow: max(0, info.Capabilities.Limits.MaxPromptTokens)}
+		m := modelcatalog.Model{ID: info.ID, Name: info.Name, ContextWindow: promptLimit(info)}
 		if m.Name == "" {
 			m.Name = m.ID
 		}

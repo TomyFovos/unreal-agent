@@ -1,6 +1,9 @@
 package contextbuilder
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // A provider does not report the input this builder estimates. Claude Code adds
 // its own system prompt and tools (about 26k tokens for a main session) and
@@ -11,13 +14,19 @@ import "math"
 //
 // A completed request pairs the provider's reported input with this builder's
 // estimate for the same request, so a session learns each provider's fixed part
-// and ratio. The model sizes window rebuilds only: admission keeps comparing the
-// uncorrected estimate and the provider's own input with the configured budget.
+// and ratio. The model measures growth inside a window and sizes its rebuild.
+// Admission keeps comparing the uncorrected estimate and the provider's own
+// input with the configured budget.
+//
+// The fit is a median, not a mean. One Claude conversation that had stored the
+// same input 33 times reported 635k tokens for an estimate of 120k; under least
+// squares that single request held the ratio at its bound for the 104 samples
+// that followed, so every later window ended early and kept too little.
 type estimateCalibration struct {
-	samples                  int
-	estimate, actual         float64
-	estimateSquared, product float64
+	samples []calibrationSample // the latest maxCalibrationSamples, oldest first
 }
+
+type calibrationSample struct{ estimate, actual float64 }
 
 // These bounds belong to the estimate, so one anomalous request cannot grow a
 // rebuilt window far past its target. They are not admission limits.
@@ -27,35 +36,64 @@ const (
 	// Estimates that barely vary cannot separate a fixed part from a ratio; the
 	// slope would fit noise. Comparing it with the mean keeps the check scale free.
 	minCalibrationSpread = 0.05
+	// Enough for a stable median, and few enough that a session follows a CLI
+	// update that changes the fixed part.
+	maxCalibrationSamples = 64
 )
 
 func (c *estimateCalibration) observe(estimate, actual int64) {
 	if estimate <= 0 || actual <= 0 {
 		return
 	}
-	x, y := float64(estimate), float64(actual)
-	c.samples++
-	c.estimate += x
-	c.actual += y
-	c.estimateSquared += x * x
-	c.product += x * y
+	if len(c.samples) == maxCalibrationSamples {
+		c.samples = slices.Delete(c.samples, 0, 1)
+	}
+	c.samples = append(c.samples, calibrationSample{estimate: float64(estimate), actual: float64(actual)})
 }
 
 // model returns the fixed part and the ratio of reported tokens to estimated
 // tokens. Before any measurement it keeps the raw estimate. One sample, or
-// estimates that barely vary, fixes only the ratio.
+// estimates that barely vary, fixes only the ratio. The ratio is the median
+// slope over all pairs of samples (Theil-Sen), so up to about a quarter of the
+// samples can be wrong without moving it.
 func (c *estimateCalibration) model() (fixed, ratio float64) {
-	if c.samples == 0 || c.estimate <= 0 {
+	if len(c.samples) == 0 {
 		return 0, 1
 	}
-	n := float64(c.samples)
-	meanEstimate, meanActual := c.estimate/n, c.actual/n
-	variance := c.estimateSquared/n - meanEstimate*meanEstimate
-	if c.samples < 2 || variance <= (minCalibrationSpread*meanEstimate)*(minCalibrationSpread*meanEstimate) {
-		return 0, clampCalibrationRatio(meanActual / meanEstimate)
+	var mean float64
+	for _, s := range c.samples {
+		mean += s.estimate / float64(len(c.samples))
 	}
-	ratio = clampCalibrationRatio((c.product/n - meanEstimate*meanActual) / variance)
-	return max(0, meanActual-ratio*meanEstimate), ratio
+	var slopes []float64
+	for i, a := range c.samples {
+		for _, b := range c.samples[:i] {
+			if spread := a.estimate - b.estimate; math.Abs(spread) > minCalibrationSpread*mean {
+				slopes = append(slopes, (a.actual-b.actual)/spread)
+			}
+		}
+	}
+	values := make([]float64, len(c.samples))
+	if len(slopes) == 0 {
+		for i, s := range c.samples {
+			values[i] = s.actual / s.estimate
+		}
+		return 0, clampCalibrationRatio(median(values))
+	}
+	ratio = clampCalibrationRatio(median(slopes))
+	for i, s := range c.samples {
+		values[i] = s.actual - ratio*s.estimate
+	}
+	return max(0, median(values)), ratio
+}
+
+// median sorts values in place. It needs at least one value.
+func median(values []float64) float64 {
+	slices.Sort(values)
+	middle := len(values) / 2
+	if len(values)%2 == 1 {
+		return values[middle]
+	}
+	return (values[middle-1] + values[middle]) / 2
 }
 
 func clampCalibrationRatio(ratio float64) float64 {

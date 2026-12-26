@@ -168,10 +168,15 @@ func TestClaudeUsageLimitWaitWithChild(t *testing.T) {
 				if pending := run.current.pendingInputs(); pending != 0 {
 					t.Fatal("successful retry did not acknowledge its inputs", pending)
 				}
-				prompt := calls[len(calls)-1].Input
+				// A refused request leaves its message in Claude's conversation, so
+				// each input goes out once over all attempts.
+				var sent strings.Builder
+				for _, call := range calls {
+					sent.WriteString(call.Input + "\n")
+				}
 				for _, text := range []string{question, report} {
-					if strings.Count(prompt, text) != 1 {
-						t.Fatalf("resumed prompt lost or duplicated %q: %q", text, prompt)
+					if strings.Count(sent.String(), text) != 1 {
+						t.Fatalf("the attempts lost or duplicated %q: %q", text, sent.String())
 					}
 				}
 				run.input(t, stopInput(t, "stop", inbox.StopHard))

@@ -158,11 +158,15 @@ func TestCatalogFromTheRecordedModelList(t *testing.T) {
 	}
 	all := []llm.ReasoningEffort{llm.ReasoningEffortLow, llm.ReasoningEffortMedium, llm.ReasoningEffortHigh, llm.ReasoningEffortXHigh, llm.ReasoningEffortMax}
 	sonnet := c.Models[0]
-	if sonnet.Name != "Claude Sonnet 5.5" || sonnet.ContextWindow != 936000 || !slices.Equal(sonnet.Efforts, all) || sonnet.DefaultEffort != llm.ReasoningEffortMedium || sonnet.SupportsEffort != nil {
+	if sonnet.Name != "Claude Sonnet 5.5" || sonnet.ContextWindow != 200000 || !slices.Equal(sonnet.Efforts, all) || sonnet.DefaultEffort != llm.ReasoningEffortMedium || sonnet.SupportsEffort != nil {
 		t.Fatalf("sonnet = %+v", sonnet)
 	}
 	if haiku := c.Models[1]; haiku.SupportsEffort == nil || *haiku.SupportsEffort || len(haiku.Efforts) != 0 || haiku.DefaultEffort != "" || haiku.ContextWindow != 136000 {
 		t.Fatalf("a model without efforts = %+v", haiku)
+	}
+	// Sessions run in the default context tier; a model without tiers has one limit.
+	if sol, mai := c.Models[2].ContextWindow, c.Models[4].ContextWindow; sol != 272000 || mai != 922000 {
+		t.Fatalf("prompt limits = %d and %d, want 272000 and 922000", sol, mai)
 	}
 	// "none" is not an Unreal effort.
 	if luna := c.Models[3]; !slices.Equal(luna.Efforts, all) || luna.DefaultEffort != llm.ReasoningEffortMedium {

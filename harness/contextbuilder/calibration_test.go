@@ -48,6 +48,56 @@ func TestCalibrationSeparatesFixedPartFromRatio(t *testing.T) {
 	}
 }
 
+// The recorded case of 2026-12-25: a usage-limit wait stored one input 33 times
+// in Claude Code's conversation, whose next request then reported 635,154
+// tokens for an estimate of 119,808.
+func TestCalibrationIgnoresAnOutlier(t *testing.T) {
+	const fixed, ratio = 13_000, 1.42
+	reported := func(estimate int64) int64 { return int64(math.Round(fixed + ratio*float64(estimate))) }
+	for _, before := range []int{3, 5, 40} {
+		var c estimateCalibration
+		for i := range before {
+			c.observe(16_000+int64(i%7)*3_000, reported(16_000+int64(i%7)*3_000))
+		}
+		c.observe(119_808, 635_154)
+		check := func(when string) {
+			t.Helper()
+			gotFixed, gotRatio := c.model()
+			if math.Abs(gotRatio-ratio) > 0.02 || math.Abs(gotFixed-fixed) > 500 {
+				t.Fatalf("%d samples, %s: learned %v %v, want ~%v ~%v", before, when, gotFixed, gotRatio, fixed, ratio)
+			}
+		}
+		if before > 3 {
+			check("right after the outlier")
+		}
+		for i := range 10 {
+			c.observe(18_000+int64(i%5)*2_500, reported(18_000+int64(i%5)*2_500))
+		}
+		check("ten requests later")
+	}
+}
+
+// A CLI update can change the fixed part. The session follows it once the new
+// requests outnumber the old ones among the samples it keeps.
+func TestCalibrationFollowsAChangedProvider(t *testing.T) {
+	var c estimateCalibration
+	observe := func(count int, p syntheticProvider) {
+		for i := range count {
+			estimate := 20_000 + int64(i%9)*5_000
+			c.observe(estimate, p.actual(estimate))
+		}
+	}
+	observe(500, syntheticProvider{fixed: 26_000, ratio: 1.45})
+	if len(c.samples) != maxCalibrationSamples {
+		t.Fatalf("kept %d samples, want %d", len(c.samples), maxCalibrationSamples)
+	}
+	now := syntheticProvider{fixed: 35_000, ratio: 1.6}
+	observe(maxCalibrationSamples, now)
+	if fixed, ratio := c.model(); math.Abs(fixed-now.fixed) > 50 || math.Abs(ratio-now.ratio) > 0.01 {
+		t.Fatalf("learned %v %v, want ~%v ~%v", fixed, ratio, now.fixed, now.ratio)
+	}
+}
+
 func TestCalibrationKeepsTheEstimateInsideItsBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

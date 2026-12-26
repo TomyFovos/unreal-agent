@@ -51,8 +51,9 @@ type turn struct {
 	runningNames     map[string]string
 	seq              int
 	failure          error
-	batchInputTokens int64 // latest main-call input, independent of total turn usage
-	windowStopped    bool  // Unreal answered a tool batch with continue:false
+	batchInputTokens int64    // latest main-call input, independent of total turn usage
+	windowStopped    bool     // Unreal answered a tool batch with continue:false
+	ownResults       []string // calls of the last recorded batch that Claude Code ran itself
 	// The model steps since the last recorded response: their usage and the
 	// time spent streaming them, so TPS never counts tool or approval waits.
 	steps               stepStats
@@ -659,6 +660,11 @@ func (t *turn) batch(in hookInput) (answer map[string]any) {
 		return map[string]any{}
 	}
 	recordedInputTokens = inputTokens
+	if mainBatch {
+		t.mu.Lock()
+		t.ownResults = observedIDs
+		t.mu.Unlock()
+	}
 	byID := map[string]llm.ToolOutcome{}
 	for _, outcome := range outcomes {
 		byID[outcome.Result.CallID] = outcome

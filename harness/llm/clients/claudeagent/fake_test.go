@@ -149,7 +149,7 @@ func fakeCLI(scenario string, args []string) int {
 		f.next()
 		return 0
 	}
-	if scenario == "missing" && resume {
+	if resume && (scenario == "missing" || scenario == "limited" && fakeLimit() == "lost") {
 		f.emit(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": []any{"No conversation found with session ID: 0000"}})
 		return 1
 	}
@@ -172,6 +172,8 @@ func fakeCLI(scenario string, args []string) int {
 		return fakeOutputLimit(f, scenario)
 	case "stream_activity_continuous", "stream_activity_gap", "stream_activity_retry":
 		return fakeStreamActivity(f, scenario)
+	case "limited":
+		return fakeLimited(f, cwd)
 	case "api_echo":
 		f.text("msg_api", os.Getenv("ANTHROPIC_API_KEY"))
 		f.result("ok")

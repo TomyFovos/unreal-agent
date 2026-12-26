@@ -105,6 +105,10 @@ type modelBilling struct {
 		CacheReadPrice  float64 `json:"cacheReadPrice"`
 		CacheWritePrice float64 `json:"cacheWritePrice"`
 		BatchSize       float64 `json:"batchSize"`
+		// MaxPromptTokens is the prompt limit of the default context tier. A
+		// model that prices longer prompts apart has a higher limit in its
+		// capabilities, which only a session in the long tier can use.
+		MaxPromptTokens int64 `json:"maxPromptTokens"`
 	} `json:"tokenPrices,omitzero"`
 	Promo *struct {
 		DiscountPercent float64 `json:"discountPercent"`

@@ -198,6 +198,7 @@ func (c *Client) Respond(ctx context.Context, request llm.Request, opt llm.Reque
 		// or continue the one it already has.
 		switch started.kind {
 		case "missing":
+			unanswered.forget(session)
 			resume, prompt = false, plan.full
 		case "in_use":
 			resume = true
@@ -458,6 +459,15 @@ func (c *Client) run(ctx context.Context, request llm.Request, opt llm.RequestOp
 		}
 	}
 	if result.IsError || result.Subtype != "success" || llm.IsOutputLimit(result.StopReason) {
+		if windowed && mode == runReal {
+			t.mu.Lock()
+			echoed, results := t.echoed, t.ownResults
+			t.mu.Unlock()
+			// The conversation is complete only once the CLI ended by itself.
+			if finishProcess(); echoed && cmd.ProcessState.Exited() {
+				unanswered.keep(session, request.Input, results)
+			}
+		}
 		message := strings.TrimSpace(result.Result)
 		if len(result.Errors) > 0 {
 			message = strings.Join(result.Errors, "; ")
@@ -493,6 +503,9 @@ func (c *Client) run(ctx context.Context, request llm.Request, opt llm.RequestOp
 	t.mu.Unlock()
 	if windowStopped {
 		return llm.Response{Stop: llm.StopWindowBoundary}, nil
+	}
+	if mode == runReal {
+		unanswered.forget(session)
 	}
 	return t.finish(result), nil
 }

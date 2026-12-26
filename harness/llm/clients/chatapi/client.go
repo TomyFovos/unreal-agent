@@ -4,10 +4,13 @@ package chatapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -23,10 +26,17 @@ type Client struct {
 	endpoint string
 	token    credential.Secret
 	attempts int
+	affinity string // header that keeps related requests on one replica
 }
 
 func New(httpClient *http.Client, base string, token credential.Secret, attempts int) *Client {
-	return &Client{primitives.NewRemoteClientWithHTTPClient(httpClient), base + "/chat/completions", token, attempts}
+	c := &Client{remote: primitives.NewRemoteClientWithHTTPClient(httpClient), endpoint: base + "/chat/completions", token: token, attempts: attempts}
+	// Fireworks keeps a prompt cache per replica. Its documented header pins a
+	// Session to one; no other endpoint gets a header it did not ask for.
+	if u, err := url.Parse(base); err == nil && strings.HasSuffix("."+strings.ToLower(u.Hostname()), ".fireworks.ai") {
+		c.affinity = "x-session-affinity"
+	}
+	return c
 }
 func (c *Client) Close() error { return c.remote.Close() }
 
@@ -46,27 +56,41 @@ type message struct {
 	CallID    string   `json:"tool_call_id,omitzero"`
 }
 
+// exchange is one tool call and its latest result.
+type exchange struct {
+	call     call
+	result   string
+	answered bool
+}
+
 func encode(r llm.Request) ([]byte, error) {
 	var messages []message
-	var calls []call
-	results := map[string]string{}
+	// A batch is the calls of one response. Each batch keeps its own assistant
+	// message, so the next request only adds messages after this one's. Joining
+	// the batches rewrote the first assistant message on every tool step, and a
+	// provider can reuse its cache only up to the first changed byte.
+	var batches [][]*exchange
+	calls := map[string]*exchange{}
+	open := false // the last tool item was a call, so the next call joins its batch
 	// Project only complete tool batches. A cross-provider conversation can
 	// contain pending calls or orphaned results at a context boundary.
 	flush := func() {
-		var done []call
-		for _, c := range calls {
-			if _, ok := results[c.ID]; ok {
-				done = append(done, c)
+		for _, batch := range batches {
+			var done []call
+			var results []message
+			for _, e := range batch {
+				if e.answered {
+					done = append(done, e.call)
+					results = append(results, message{Role: "tool", CallID: e.call.ID, Content: e.result})
+				}
+			}
+			if len(done) > 0 {
+				messages = append(messages, message{Role: llm.RoleAssistant, ToolCalls: done})
+				messages = append(messages, results...)
 			}
 		}
-		if len(done) > 0 {
-			messages = append(messages, message{Role: llm.RoleAssistant, ToolCalls: done})
-			for _, c := range done {
-				messages = append(messages, message{Role: "tool", CallID: c.ID, Content: results[c.ID]})
-			}
-		}
-		calls = nil
-		clear(results)
+		batches, open = nil, false
+		clear(calls)
 	}
 	for _, it := range r.Input {
 		switch m := it.Data.(type) {
@@ -75,9 +99,19 @@ func encode(r llm.Request) ([]byte, error) {
 			messages = append(messages, message{Role: m.Role, Content: m.Text})
 		case llm.ToolCall:
 			if !m.Incomplete {
-				calls = append(calls, call{m.CallID, "function", function{m.Name, m.Arguments}})
+				if !open {
+					batches, open = append(batches, nil), true
+				}
+				e := &exchange{call: call{m.CallID, "function", function{m.Name, m.Arguments}}}
+				batches[len(batches)-1] = append(batches[len(batches)-1], e)
+				calls[m.CallID] = e
 			}
 		case llm.ToolResult:
+			open = false
+			e := calls[m.CallID]
+			if e == nil {
+				continue
+			}
 			var parts []string
 			for _, p := range m.Output {
 				if p.Kind == llm.ToolResultImage {
@@ -86,7 +120,7 @@ func encode(r llm.Request) ([]byte, error) {
 					parts = append(parts, p.Value)
 				}
 			}
-			results[m.CallID] = strings.Join(parts, "\n")
+			e.result, e.answered = strings.Join(parts, "\n"), true
 		}
 	}
 	flush()
@@ -108,7 +142,7 @@ func encode(r llm.Request) ([]byte, error) {
 	return json.Marshal(body, json.Deterministic(true))
 }
 
-func (c *Client) Respond(ctx context.Context, r llm.Request, _ llm.RequestOptions) (llm.Response, error) {
+func (c *Client) Respond(ctx context.Context, r llm.Request, options llm.RequestOptions) (llm.Response, error) {
 	body, err := encode(r)
 	if err != nil {
 		return llm.Response{}, err
@@ -116,6 +150,9 @@ func (c *Client) Respond(ctx context.Context, r llm.Request, _ llm.RequestOption
 	req := primitives.DefaultRemoteRequest("chat-completions", primitives.CorrelationID(uuid.New().String()), c.endpoint)
 	req.Method = http.MethodPost
 	req.Headers = map[string][]string{"Authorization": {"Bearer " + c.token.Reveal()}, "Content-Type": {"application/json"}}
+	if c.affinity != "" && options.CacheKey != "" {
+		req.Headers[c.affinity] = []string{fmt.Sprintf("%x", sha256.Sum256([]byte(options.CacheKey)))}
+	}
 	req.Body = body
 	req.ResponseIdleTimeout = 30 * time.Minute
 	req.RetryPolicy.MaxAttempts = c.attempts

@@ -80,8 +80,10 @@ func (c *Client) planWindow(ctx context.Context, request llm.Request, opt llm.Re
 	render := windowRenderer(request.Input)
 	full := render.Render(request.Input)
 	delivered := window.DeliveredItems
-	if delivered > 0 && delivered <= len(request.Input) && (binding.ID == previous.ID || binding.ID == base) {
-		return binding.ID, promptPlan{resume: true, prompt: render.Render(request.Input[delivered:]), full: full}, nil
+	resume := delivered > 0 && delivered <= len(request.Input) && (binding.ID == previous.ID || binding.ID == base)
+	if !resume {
+		delivered = 0
 	}
-	return binding.ID, promptPlan{prompt: full, full: full}, nil
+	missing, held := unanswered.missing(binding.ID, request.Input, delivered)
+	return binding.ID, promptPlan{resume: resume || held, prompt: render.Render(missing), full: full}, nil
 }

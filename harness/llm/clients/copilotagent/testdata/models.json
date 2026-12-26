@@ -40,7 +40,13 @@
      "outputPrice": 1000,
      "cacheReadPrice": 10,
      "cacheWritePrice": 250,
-     "batchSize": 1000000
+     "batchSize": 1000000,
+     "maxPromptTokens": 200000,
+     "longContext": {
+      "inputPrice": 400,
+      "outputPrice": 1500.0,
+      "maxPromptTokens": 936000
+     }
     }
    },
    "supportedReasoningEfforts": [
@@ -114,7 +120,13 @@
      "outputPrice": 1000,
      "cacheReadPrice": 10,
      "cacheWritePrice": 250,
-     "batchSize": 1000000
+     "batchSize": 1000000,
+     "maxPromptTokens": 272000,
+     "longContext": {
+      "inputPrice": 400,
+      "outputPrice": 1500.0,
+      "maxPromptTokens": 1050000
+     }
     }
    },
    "supportedReasoningEfforts": [
@@ -161,7 +173,13 @@
      "outputPrice": 50,
      "cacheReadPrice": 1,
      "cacheWritePrice": 12.5,
-     "batchSize": 1000000
+     "batchSize": 1000000,
+     "maxPromptTokens": 272000,
+     "longContext": {
+      "inputPrice": 20,
+      "outputPrice": 75.0,
+      "maxPromptTokens": 872000
+     }
     }
    },
    "supportedReasoningEfforts": [
@@ -254,7 +272,13 @@
      "outputPrice": 600,
      "cacheReadPrice": 50,
      "cacheWritePrice": 0,
-     "batchSize": 1000000
+     "batchSize": 1000000,
+     "maxPromptTokens": 200000,
+     "longContext": {
+      "inputPrice": 400,
+      "outputPrice": 900.0,
+      "maxPromptTokens": 500000
+     }
     }
    },
    "supportedReasoningEfforts": [
