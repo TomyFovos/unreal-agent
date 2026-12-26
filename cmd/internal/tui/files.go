@@ -181,10 +181,10 @@ func (f *fileCompletion) sync(s Snapshot, u *UIState, e *Editor) {
 	}
 	if f.picker == nil {
 		f.mention = mention
-		f.picker = &Picker{Kind: "file", Title: "Files", Hint: "scanning workspace filenames"}
+		f.picker = &Picker{Kind: "file", Title: "ファイル", Hint: "作業フォルダーを確認中…"}
 		u.Picker = f.picker
 		if f.workspace == "" {
-			f.picker.Hint = "session workspace unavailable"
+			f.picker.Hint = "作業フォルダーを開けません。"
 			return
 		}
 		f.scanning = true
@@ -229,7 +229,7 @@ func (f *fileCompletion) startSearch() {
 	if f.scanning || f.workspace == "" {
 		return
 	}
-	f.picker.Hint = "searching filenames"
+	f.picker.Hint = "ファイル名を検索中…"
 	id, index, query := f.searchID, f.index, f.mention.query
 	ctx, cancel := context.WithCancel(f.ctx)
 	f.searchCancel = cancel
@@ -250,7 +250,7 @@ func (f *fileCompletion) apply(event fileEvent) {
 		}
 		f.scanning = false
 		if event.err != nil {
-			f.picker.Hint = "workspace filenames unavailable: " + SafeText(event.err.Error())
+			f.picker.Hint = "ファイル一覧を取得できません。" + SafeText(event.err.Error())
 			return
 		}
 		f.index = event.result.Index
@@ -260,16 +260,19 @@ func (f *fileCompletion) apply(event fileEvent) {
 			return
 		}
 		if event.err != nil {
-			f.picker.Hint = "filename search failed: " + SafeText(event.err.Error())
+			f.picker.Hint = "ファイル名を検索できません。" + SafeText(event.err.Error())
 			return
 		}
 		f.picker.Options = nil
 		for _, match := range event.matches {
 			f.picker.Options = append(f.picker.Options, match.Path)
 		}
-		f.picker.Hint = "Enter/Tab insert path; Esc close"
+		f.picker.Hint = "Tab でもパスを挿入できます"
+		if desktopConnected() {
+			f.picker.Hint = "Tab パスを挿入　Ctrl+S 手元に保存"
+		}
 		if len(event.matches) == 0 {
-			f.picker.Hint = "no matching safe workspace files; Esc close"
+			f.picker.Hint = "一致するファイルがありません。"
 		}
 	}
 }
@@ -296,6 +299,22 @@ func (f *fileCompletion) key(key Key, u *UIState, e *Editor, width, height int) 
 		}
 		p.move(delta)
 		return true
+	case "file-save":
+		if !desktopConnected() || p.Selection < 0 || p.Selection >= len(p.Options) {
+			return true
+		}
+		relative := p.Options[p.Selection]
+		if !filesearch.SafePath(relative) || !pairedDesktop.Load().send(desktopMessage{Type: "download", Value: relative, Root: f.workspace}) {
+			p.Hint = "ファイルを転送できませんでした"
+			return true
+		}
+		// Remove only the query, never the rest of the draft.
+		q := f.mention
+		copy(e.data[q.start:], e.data[q.end:])
+		e.data = e.data[:len(e.data)-(q.end-q.start)]
+		e.cursor = q.start
+		f.close(u)
+		return true
 	case "enter", "tab":
 		if len(p.Options) > 0 {
 			selected := p.Options[p.Selection]
@@ -303,7 +322,7 @@ func (f *fileCompletion) key(key Key, u *UIState, e *Editor, width, height int) 
 				f.close(u)
 			} else {
 				p.Options = nil
-				p.Hint = "selected path unavailable; Esc close and retry"
+				p.Hint = "選択したファイルを開けません。もう一度選んでください。"
 			}
 		}
 		return true

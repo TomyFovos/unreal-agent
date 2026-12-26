@@ -33,7 +33,7 @@ func (r *UsageReader) tally(ctx context.Context, id session.ID, warn inbox.ID) (
 		if entry.node == nil {
 			continue
 		}
-		for provider, calls := range entry.node.Calls {
+		for provider, calls := range entry.node.WorkingCalls {
 			tally.count += calls
 			tally.providers[provider] += calls
 		}

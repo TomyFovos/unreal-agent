@@ -49,7 +49,7 @@ func TestOrchestrationRunPickerDirectCommandsAndComposerEditing(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(out.text(), "› Orchestration") })
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "◆ メイン") && !strings.Contains(out.text(), "VIEW CHAT RESPONSE")
+		return strings.Contains(out.text(), "メイン") && !strings.Contains(out.text(), "VIEW CHAT RESPONSE")
 	})
 	viewCommand(keys, "/view")
 	waitFor(t, func() bool { return strings.Contains(out.text(), "› Orchestration") })
@@ -57,17 +57,17 @@ func TestOrchestrationRunPickerDirectCommandsAndComposerEditing(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(out.text(), "› Split") })
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "◆ メイン") && strings.Contains(out.text(), "VIEW CHAT RESPONSE")
+		return strings.Contains(out.text(), "メイン") && strings.Contains(out.text(), "VIEW CHAT RESPONSE")
 	})
 	viewCommand(keys, "/view chat")
 	waitFor(t, func() bool {
-		return !strings.Contains(out.text(), "◆ メイン") && strings.Contains(out.text(), "VIEW CHAT RESPONSE")
+		return !strings.Contains(out.text(), "メイン") && strings.Contains(out.text(), "VIEW CHAT RESPONSE")
 	})
 	viewCommand(keys, "/view orchestration")
-	waitFor(t, func() bool { return strings.Contains(out.text(), "◆ メイン") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "メイン") })
 	viewCommand(keys, "/view split")
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "VIEW CHAT RESPONSE") && strings.Contains(out.text(), "◆ メイン")
+		return strings.Contains(out.text(), "VIEW CHAT RESPONSE") && strings.Contains(out.text(), "メイン")
 	})
 	viewCommand(keys, "/view")
 	waitFor(t, func() bool { return strings.Contains(out.text(), "› Split") })
@@ -105,32 +105,33 @@ func TestOrchestrationRunResizePreservesSplitAndPickerAvailability(t *testing.T)
 	}()
 	waitFor(t, func() bool { return strings.Contains(out.text(), "RESIZE CHAT") })
 	viewCommand(keys, "/view split")
-	waitFor(t, func() bool { return strings.Contains(out.text(), "◆ メイン") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "メイン") })
 	width.Store(80)
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Split returns at 120 columns") && !strings.Contains(out.text(), "◆ メイン")
+		return strings.Contains(out.text(), "120列以上で分割表示") && !strings.Contains(out.text(), "メイン")
 	})
 	width.Store(120)
-	waitFor(t, func() bool { return strings.Contains(out.text(), "◆ メイン") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "メイン") })
 	viewCommand(keys, "/view")
 	waitFor(t, func() bool { return strings.Contains(out.text(), "› Split") })
 	width.Store(60)
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Split requires 120 columns") && strings.Contains(out.text(), "› Chat") && !strings.Contains(out.text(), "› Split")
+		return strings.Contains(out.text(), "120列以上") && strings.Contains(out.text(), "› Chat") && !strings.Contains(out.text(), "› Split")
 	})
 	keys <- Key{Name: "escape"}
 	waitFor(t, func() bool { return !strings.Contains(out.text(), "› Chat") })
 	viewCommand(keys, "/view split")
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Split requires 120 columns") && !strings.Contains(out.text(), "◆ メイン")
+		return strings.Contains(out.text(), "120列以上") && !strings.Contains(out.text(), "メイン")
 	})
 	viewCommand(keys, "/view invalid")
 	waitFor(t, func() bool { return strings.Contains(out.text(), "usage: /view") })
 	width.Store(120)
-	waitFor(t, func() bool { return strings.Contains(out.text(), "◆ メイン") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "メイン") })
 }
 
 func TestOrchestrationRunScrollRegionsAndSheetsPreserveTranscriptPosition(t *testing.T) {
+	t.Setenv("LC_ALL", "ja_JP.UTF-8")
 	f := conversationFixture(strings.Repeat("conversation visual line\n", 90) + "CHAT TAIL")
 	panel := viewer.PanelSnapshot{ParentID: "s", Selected: "s", Rows: []viewer.Row{{ID: "s", Generation: "g"}}}
 	for i := range 40 {
@@ -153,32 +154,32 @@ func TestOrchestrationRunScrollRegionsAndSheetsPreserveTranscriptPosition(t *tes
 	})
 	viewCommand(keys, "/view orchestration")
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Orchestration: line 1") && strings.Contains(out.text(), "scroll-task-00")
+		return strings.Contains(out.text(), "↑ 0件") && strings.Contains(out.text(), "scroll-task-00")
 	})
 	keys <- Key{Name: "pagedown"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Orchestration: line") && !strings.Contains(out.text(), "Orchestration: line 1;") && !strings.Contains(out.text(), "scroll-task-00")
+		return strings.Contains(out.text(), "↓") && !strings.Contains(out.text(), "↑ 0件") && !strings.Contains(out.text(), "scroll-task-00")
 	})
 	keys <- Key{Name: "pageup"}
 	waitFor(t, func() bool { return strings.Contains(out.text(), "scroll-task-00") })
 	viewCommand(keys, "/help")
-	waitFor(t, func() bool { return strings.Contains(out.text(), "「/」でコマンドを検索") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "/stop 停止対象") })
 	keys <- Key{Name: "pagedown"}
 	keys <- Key{Name: "escape"}
 	waitFor(t, func() bool {
-		return !strings.Contains(out.text(), "「/」でコマンドを検索") && strings.Contains(out.text(), "Orchestration: line 1")
+		return !strings.Contains(out.text(), "/stop 停止対象") && strings.Contains(out.text(), "↑ 0件")
 	})
 	viewCommand(keys, "/analyze")
-	waitFor(t, func() bool { return strings.Contains(out.text(), "› Overview") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "› 概要") })
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Analysis · Overview") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "分析 · 概要") })
 	keys <- Key{Name: "pagedown"}
 	keys <- Key{Name: "escape"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "› Overview") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "› 概要") })
 	keys <- Key{Name: "escape"}
 	viewCommand(keys, "/view chat")
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "scrollback:") && !strings.Contains(out.text(), "◆ メイン")
+		return strings.Contains(out.text(), "scrollback:") && !strings.Contains(out.text(), "メイン")
 	})
 	keys <- Key{Name: "pagedown"}
 	waitFor(t, func() bool {
@@ -244,7 +245,7 @@ func TestOrchestrationRunLiveUpdatesPickerRuntimeSwitchReconnectAndExport(t *tes
 	mu.Unlock()
 	updates <- struct{}{}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "終了 ✓") && !strings.Contains(out.text(), "go test ./...")
+		return strings.Contains(out.text(), "Synthetic Opus") && !strings.Contains(out.text(), "inspect parser") && !strings.Contains(out.text(), "go test ./...")
 	})
 	keys <- Key{Name: "escape"}
 	waitFor(t, func() bool { return !strings.Contains(out.text(), "Synthetic Opus") })
@@ -261,23 +262,23 @@ func TestOrchestrationRunLiveUpdatesPickerRuntimeSwitchReconnectAndExport(t *tes
 	f.events <- host.Event{Kind: "item", Generation: "g", Revision: revision, Item: &item}
 	waitFor(t, func() bool {
 		// The finished child is no longer shown (only running agents are).
-		return strings.Contains(out.text(), "Codex gpt-switch · medium") && !strings.Contains(out.text(), "r8")
+		return strings.Contains(out.text(), "Codex gpt-switch/medium") && !strings.Contains(out.text(), "r8")
 	})
 	f.events <- host.Event{Kind: "disconnected"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "不明") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "接続が切れています") })
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "◆ メイン") && !strings.Contains(out.text(), "r8")
+		return strings.Contains(out.text(), "メイン") && !strings.Contains(out.text(), "r8")
 	})
 	viewCommand(keys, "/export")
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Export as Markdown") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "会話の書き出し") })
 	keys <- Key{Name: "down"}
 	keys <- Key{Name: "down"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Export response") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "LIVE ORIGINAL RESPONSE") })
 	keys <- Key{Name: "enter"}
 	paths := exportFiles(t, exports, 1)
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "exported to") && !strings.Contains(out.text(), "cancel waiting")
+		return strings.Contains(out.text(), "書き出しました") && !strings.Contains(out.text(), "cancel waiting")
 	})
 	if exportBody(t, paths[0]) != "LIVE ORIGINAL RESPONSE" {
 		t.Fatal("view affected canonical conversation export")
@@ -322,11 +323,11 @@ func TestOrchestrationViewCommandDiscoveryAndPasteSafety(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(out.text(), "paste safety response") })
 	keys <- Key{Text: "/view orchestration", Paste: true}
 	waitFor(t, func() bool { return strings.Contains(out.text(), "pasted: Enter submits") })
-	if strings.Contains(out.text(), "◆ メイン") {
+	if strings.Contains(out.text(), "メイン") {
 		t.Fatal("paste executed view command before Enter")
 	}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "◆ メイン") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "メイン") })
 	f.mu.Lock()
 	if len(f.inputs) != 0 || len(f.view.Operations) != 0 {
 		t.Error("pasted view command created public input or an Operation")
@@ -347,7 +348,7 @@ func TestOrchestrationViewDoesNotMutateCanonicalHistoryOrCreateOperations(t *tes
 	waitFor(t, func() bool { return strings.Contains(out.text(), "unchanged canonical response") })
 	for _, mode := range []string{"orchestration", "chat", "orchestration"} {
 		viewCommand(keys, "/view "+mode)
-		waitFor(t, func() bool { return strings.Contains(out.text(), "◆ メイン") == (mode == "orchestration") })
+		waitFor(t, func() bool { return strings.Contains(out.text(), "メイン") == (mode == "orchestration") })
 	}
 	keys <- Key{Name: "detach"}
 	if err := <-done; err != nil {
@@ -364,7 +365,7 @@ func TestOrchestrationViewDoesNotMutateCanonicalHistoryOrCreateOperations(t *tes
 		done <- Run(t.Context(), Config{Client: f, ID: "s", Keys: keys, Output: out, Theme: &Theme{Plain: true}})
 	}()
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "unchanged canonical response") && !strings.Contains(out.text(), "◆ メイン")
+		return strings.Contains(out.text(), "unchanged canonical response") && !strings.Contains(out.text(), "メイン")
 	})
 	keys <- Key{Name: "detach"}
 	if err := <-done; err != nil {

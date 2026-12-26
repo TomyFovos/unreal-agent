@@ -16,6 +16,9 @@ import (
 )
 
 type Dependencies struct {
+	// ApprovalGrace gives an attending user time to answer before a one-shot
+	// continuation. Zero disables it for non-interactive owners.
+	ApprovalGrace time.Duration
 	// AfterRestore lets the owner start storage maintenance only after
 	// canonical recovery checkpoints have been reconciled.
 	AfterRestore   func()

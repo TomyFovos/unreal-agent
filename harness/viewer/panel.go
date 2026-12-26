@@ -472,7 +472,13 @@ func (p *Panel) execute(ctx context.Context, r panelRequest) string {
 	target := SafeText(string(r.child))
 	op := "停止"
 	if r.action == "/child-resume" {
-		op = "再開"
+		if err == nil {
+			return "子 " + target + " の管理状態を確認しました。"
+		}
+		if uncertain {
+			return "子 " + target + " の管理状態を確認できません。/child-retry で再確認"
+		}
+		return "子 " + target + " の管理状態を確認できません。/view orchestration で状態を確認してください。"
 	}
 	if uncertain {
 		return "子への依頼結果が不明です。" + target + " の" + op + "受付を確認できません。/child-retry で再確認"
@@ -480,8 +486,6 @@ func (p *Panel) execute(ctx context.Context, r panelRequest) string {
 	if err != nil {
 		return "子への依頼を受け付けられません。" + target + " の" + op + "対象を /view orchestration で確認してください。"
 	}
-	if r.action == "/child-resume" {
-		return target + " の再開を確認しました。進捗は /view orchestration で確認できます。"
-	}
+
 	return target + " に停止を依頼しました。状態は /view orchestration で確認できます。"
 }

@@ -81,7 +81,7 @@ func TestProjectedTreeMatchesArchivedWorkerTree(t *testing.T) {
 	checkAnalysisGolden(t, data,
 		"a1c8258d0ea7f9fbf4ff5178c54c29a4889f2d70bdff35fb7d00afcd6ba6b3d0",
 		"e6f319a995ba0191e98c99647af8b61695d7284011d5e2deeade0a21a3fdee4c",
-		"cac51e545b87dee49901e34d8a2ef4688d6a10c691ab1f47a2d8530a95e22b84")
+		"39846a833357030d6310d8b4d9031f40ae5fd045563fb43a813593c546b1f5ac")
 }
 
 func TestProjectedTreePreservesPageReceiptTimingAndTimeline(t *testing.T) {
@@ -158,7 +158,7 @@ func TestProjectedTreePreservesPageReceiptTimingAndTimeline(t *testing.T) {
 	first := compare(
 		"4b2099455e9a30c1ea109b5210cfc94386171ecff87c4f952cdb9ca70dfcc9e0",
 		"95bacd7d655d9bc64efaf541a873fefd6686263457a4080b74e236d8a3fcd9f7",
-		"24e47ee08e17d4207d55e31630a07c3b44e81f10010031f831050c5b8575c2a2")
+		"d3e0e27b8cfdba946bdf125eef4c59d160857f49456a190a857c2ec24478722a")
 	if first.Tools.Completed != 1 || first.Tools.Unresolved != 1 || first.Tools.Canceled != 1 || first.Tools.Elapsed.Value != 10*time.Second || !first.Tools.ElapsedPartial {
 		t.Fatalf("page two lost checkpoint-only elapsed or invented a duration: %+v", first.Tools)
 	}
@@ -182,7 +182,7 @@ func TestProjectedTreePreservesPageReceiptTimingAndTimeline(t *testing.T) {
 	second := compare(
 		"2cb15172f06669d88fc4d2232c3f4858148871be2d0b7acde51bb4b14db096f7",
 		"af5ecf788654bff1b7c1827dd473f833705234a769bfad32aee92813e9fd8ac9",
-		"0c15cd8f0e86e1b03d5138af35769ecfc2d433e0ef409d6fb5f376a4188728b2")
+		"246c9c7d3a8876e27b260279e35585e25f252badabd0fb3cf635509fd154be82")
 	if second.Tools.Completed != 2 || !second.Tools.ElapsedPartial || second.Tools.Elapsed.Value != first.Tools.Elapsed.Value {
 		t.Fatalf("checkpoint manufactured receipt timing on first appended page: %+v", second.Tools)
 	}

@@ -21,9 +21,20 @@ func (u URL) Open() string {
 	return "\x1b]8;;" + u.target + "\x1b\\"
 }
 
+// Target is the same normalized HTTP(S) destination emitted by Open.
+func (u URL) Target() string { return u.target }
+
 func (u URL) IsZero() bool { return u.target == "" }
 
 const Close = "\x1b]8;;\x1b\\"
+
+// Prose punctuation next to a bare URL should not swallow Japanese text
+// or a following link. Explicit Markdown destinations do not use these rules.
+const BareURLStops = "。、，：；！？「」『』【】《》〈〉（）［］｛｝“”‘’"
+
+func WebBoundary(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("([{\"'"+BareURLStops, r)
+}
 
 // ParseURL checks HTTP(S) syntax and removes unsafe terminal targets.
 // It never resolves a host or opens a browser.

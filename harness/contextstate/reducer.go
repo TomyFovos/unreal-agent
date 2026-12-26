@@ -254,6 +254,14 @@ func updateCurrent[T any](c *Entries[T], key string, value T, done bool, evidenc
 
 func (s *State) updateRequest(e Event, v Request) {
 	if v.Origin == HumanInput && v.Locator == e.Record {
+		// Existing checkpoints have no floor. On the first new input with
+		// pending questions, retain only those still visible at migration.
+		if !v.KeepQuestions {
+			s.QuestionFloor = 0
+		} else if s.QuestionFloor == 0 {
+			s.QuestionFloor = s.LastHumanInput + 1
+		}
+		v.KeepQuestions = false
 		s.LastHumanInput = max(s.LastHumanInput, itemSequence(v.Locator))
 	}
 	v.Evidence = e.evidence(v.Evidence, append(slices.Clone(v.Aliases), v.Locator, v.Original)...)

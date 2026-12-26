@@ -46,6 +46,7 @@ func attachViewer(ctx context.Context, client *gateway.Client, id session.ID, di
 	usagePath, _ := ctx.Value(launcherSubscriptionKey{}).(string)
 	return tui.Terminal(ctx, tui.Config{Connections: connections, OnLogin: func(id string) { recordSubscriptionLogin(usagePath, id, time.Now().UTC()) }, Client: client, ID: id, Viewer: panel.Snapshot, Command: childStartCommand(client, id, panel.Command), Updates: panel.Updates(),
 		InitialView: initial, DisplayFile: displayFile, AnalysisRead: remoteAnalysisScreen(remote), AnalysisExportRead: remoteAnalysisExport(remote), AnalysisUsage: remote.AnalysisUsage, Spend: remote.Spend,
+		CardReader:           remote,
 		ViewerMemorySnapshot: panel.MemorySnapshot,
 		RegisterMemorySnapshot: func(collect func() tui.MemorySnapshot) {
 			if collect == nil {
@@ -115,6 +116,9 @@ func attachViewer(ctx context.Context, client *gateway.Client, id session.ID, di
 			reply, err := modelExchange(ctx, client.Extension, modelRequest{Action: "model.select", ID: id, Generation: generation, Expected: expected, Selection: choice, FallbackRevision: tui.FallbackRevision(ctx)})
 			if err != nil && ctx.Err() == nil && reply.MayTryCandidate {
 				return &tui.UnavailableChoice{Err: err}
+			}
+			if err != nil && reply.Error == "" {
+				return &tui.UnconfirmedChoice{Err: err}
 			}
 			return err
 		},

@@ -153,7 +153,11 @@ func (l launcher) run(ctx context.Context, args []string, output io.Writer) (err
 			dir = o.defaultCredentials
 		}
 		if dir != "" {
-			ctx = context.WithValue(ctx, launcherConnectionKey{}, connectionDirectory(dir))
+			scope := subagentModelScope{defaultFile: o.subagentModel, sessionDirectory: o.sessions}
+			ctx = context.WithValue(ctx, launcherConnectionKey{}, launcherConnections{
+				connectionDirectory: connectionDirectory(dir), scope: scope,
+				currentFile: scope.file(view.Session.Session.ID), configFile: o.config,
+			})
 		}
 	}
 	ctx = context.WithValue(ctx, launcherSubscriptionKey{}, o.subscriptionUsage)

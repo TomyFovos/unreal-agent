@@ -96,24 +96,6 @@ class PermissionAcceptanceTests(unittest.TestCase):
             gate.setup(self.package,self.meta,self.p,self.args)
         preflight.assert_called_once()
 
-    def test_instructions_never_wait_for_input(self):
-        for contents in ("", "typed input\n", "x"*512+"\n"):
-            stdin, stdout = io.StringIO(contents), io.StringIO()
-            stdin.isatty = stdout.isatty = lambda: True
-            with patch.object(sys,"stdin",stdin),patch.object(sys,"stdout",stdout):
-                gate.instructions(self.package)
-            self.assertEqual(stdin.tell(),0)
-            self.assertIn("Unreal Agent - Quick Start",stdout.getvalue())
-            self.assertNotIn("[Enterで起動]",stdout.getvalue())
-
-    def test_quick_start_does_not_display_readme(self):
-        (self.package / "README.md").write_text("private-readme-marker\n", encoding="utf-8")
-        output = io.StringIO()
-        with patch.object(sys, "stdout", output):
-            gate.instructions(self.package)
-        self.assertIn("Unreal Agent - Quick Start", output.getvalue())
-        self.assertNotIn("private-readme-marker", output.getvalue())
-
     def test_readme_replay_and_ctrl_c_do_not_launch_or_grant(self):
         (self.package / "README.md").write_text("日本語の受入手順\n", encoding="utf-8")
         output = io.StringIO()
@@ -151,21 +133,22 @@ class PermissionAcceptanceTests(unittest.TestCase):
         with patch.object(gate,"inspect_view",return_value=view),self.assertRaises(pilot.PilotError): gate.view(self.p,{"CodexFile":""},"gate-e")
 
     @LINUX_ONLY
-    def test_open_displays_and_confirms_instructions_before_exec(self):
+    def test_open_checks_preflight_and_launches_without_splash(self):
         self.setup_gate()
         order=[]
         with patch.dict(os.environ,self.env,clear=True), patch.object(gate,"kit",return_value=(self.installed,self.meta)), \
                 patch.object(gate,"preflight",side_effect=lambda *a:order.append("preflight")), \
-                patch.object(gate,"instructions",side_effect=lambda *a,**k:order.append(("quick-start",k))), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, \
                 patch.object(os,"chdir"),patch.object(os,"execve",side_effect=lambda *a:order.append("exec")):
             self.assertEqual(gate.main(["open","gate-e","--instance",self.args.instance]),0)
-        self.assertEqual(order,[("quick-start",{}),"preflight","exec"])
+        self.assertEqual(order,["preflight","exec"])
+        self.assertEqual(stdout.getvalue(),"")
         with patch.dict(os.environ,self.env,clear=True), patch.object(gate,"kit",return_value=(self.installed,self.meta)), \
-                patch.object(gate,"preflight") as probe,patch.object(gate,"instructions",side_effect=pilot.PilotError("gate_instructions_canceled","No TUI started.")), \
+                patch.object(gate,"preflight",side_effect=pilot.PilotError("gate_preflight_failed","No TUI started.")) as probe, \
                 patch.object(os,"execve") as execute, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(gate.main(["open","gate-e","--instance",self.args.instance]),1)
             execute.assert_not_called()
-            probe.assert_not_called()
+            probe.assert_called_once()
         # Readme replay does not require a Session, authentication or any Host.
         with patch.object(gate,"kit",return_value=(self.package,self.meta)), patch.object(gate,"readme") as show, patch.object(gate,"binding",side_effect=AssertionError("not needed")):
             self.assertEqual(gate.main(["readme"]),0)

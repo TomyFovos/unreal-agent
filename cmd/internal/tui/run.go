@@ -45,6 +45,7 @@ type permissionWatchResult struct {
 }
 
 type Config struct {
+	CardReader           viewer.OperationReader
 	PurposeSettings      PurposeSettingsFunc
 	Connections          ConnectionStore
 	Login                func(context.Context, string) error
@@ -98,6 +99,7 @@ type Config struct {
 	title *terminalTitle
 }
 type commandResult struct {
+	answerTo             string
 	text, kind           string
 	errorProvider        string
 	permissionSnapshot   *permission.ModeSnapshot
@@ -221,6 +223,14 @@ func Run(ctx context.Context, c Config) error {
 	defer func() { cancel(); <-watchDone }()
 	var editor Editor
 	defer editor.Clear()
+	desktop := connectDesktopFromEnv()
+	defer desktop.close()
+	var transfers <-chan desktopMessage
+	var disconnected <-chan struct{}
+	var attachments draftFiles
+	if desktop != nil {
+		transfers, disconnected = desktop.events, desktop.done
+	}
 	display := loadDisplay(c.DisplayFile)
 	u := UIState{cache: &bodyCache{measureMemory: memory != nil}, View: ViewSplit, displayNames: display.config.ModelNames, displayRouteMarks: display.config.RouteMarks, splitConfig: display.config}
 	if c.InitialView != "" {
@@ -241,6 +251,11 @@ func Run(ctx context.Context, c Config) error {
 	defer files.close(&u)
 	if c.Theme != nil {
 		u.Theme = *c.Theme
+	}
+	// A paired desktop can open links even when SSH drops WT_SESSION.
+	desktopLinks := desktopConnected() && !u.Theme.Plain
+	if desktopLinks {
+		u.Theme.Hyperlinks = true
 	}
 	var retry *submission
 	// Transfer ownership of any clipboard file only when the loop accepts it.
@@ -293,12 +308,14 @@ func Run(ctx context.Context, c Config) error {
 		returnToLatest()
 		retry = nil
 		input := batch.inputs[batch.next]
-		text := "stop request"
+		text := "停止の依頼"
 		if input.Kind == inbox.InputExternal {
 			_ = json.Unmarshal(input.Payload, &text)
 		}
-		start("sending  "+text, func(ctx context.Context) commandResult {
-			return batch.submit(ctx, c.Client, c.ID)
+		start("送信中  "+text, func(ctx context.Context) commandResult {
+			result := batch.submit(ctx, c.Client, c.ID)
+			result.answerTo = input.AnswerTo
+			return result
 		})
 	}
 	notice := func(text, kind string) {
@@ -318,6 +335,14 @@ func Run(ctx context.Context, c Config) error {
 			return
 		}
 		now := time.Now()
+		scope := p.bundle.selected
+		if format == "Bundle" {
+			if !scope.End.IsZero() {
+				now = scope.End
+			} else if scope.Kind != "all" && !p.bundle.at.IsZero() {
+				now = p.bundle.at
+			}
+		}
 		v := viewer.PanelSnapshot{Rows: slices.Clone(u.Viewer.Rows), SubscriptionUsage: u.Viewer.SubscriptionUsage.Clone()}
 		var readReport func(context.Context) (analysis.Report, error)
 		if c.AnalysisExportRead != nil {
@@ -331,13 +356,14 @@ func Run(ctx context.Context, c Config) error {
 		}
 		p.cancel()
 		u.analysis = nil
-		start("exporting metadata/statistics only", func(ctx context.Context) commandResult {
+		start("分析データを書き出し中", func(ctx context.Context) commandResult {
 			report, err := readReport(ctx)
 			if err != nil {
 				return commandResult{err: err}
 			}
+			report.BundleScope = scope
 			path, err := c.ExportAnalysis(ctx, report, format)
-			return commandResult{text: "Analysis exported: " + path, err: err}
+			return commandResult{text: "分析データを書き出しました　" + path, err: err}
 		})
 	}
 	stopSession := func(modes ...inbox.ControlMode) {
@@ -356,6 +382,7 @@ func Run(ctx context.Context, c Config) error {
 	var loginUpdates <-chan catalogReply
 	var login *loginFlow
 	var focusProvider string
+	var connectionSaved bool
 	defer func() {
 		if login != nil {
 			login.reset()
@@ -397,13 +424,33 @@ func Run(ctx context.Context, c Config) error {
 	previousStreaming := false
 	var previousDraft draftScrollID
 	previousView := ViewChat
+	var revealWork sessionstore.Sequence
 	// queued is a key the loop handles before reading the next real one: a
 	// command picker's choice is typed into the editor and submitted.
 	queued := make(chan Key, 1)
 	var permissionConnection permission.ControlConnection
 	var permissionUnsupported bool
+	// A prompt that disappeared must not donate an in-flight Enter to
+	// another operation. The header still lists pending requests.
+	var permissionReviewNeeded bool
+	var reviews reviewState
+	var cardDetails cardReader
+	defer cardDetails.close(&u)
+	defer reviews.clear()
+	refreshPermissions := func(s Snapshot) bool {
+		next := refreshPermissionPicker(u.Picker, s)
+		if next == u.Picker {
+			return false
+		}
+		if next == nil {
+			reviews.lostFocus = true
+			permissionReviewNeeded = true
+		}
+		u.Picker = next
+		return true
+	}
 	var permissionGeneration string
-	var selectionGeneration string
+	var selectionGeneration, observedRunning string
 	var selectionRevision uint64
 	var cancelPermission context.CancelFunc
 	permissionEvents := make(chan permissionWatchResult, 2)
@@ -427,7 +474,7 @@ func Run(ctx context.Context, c Config) error {
 			u.Now = time.Now()
 			// Reading the charge ledger is useful only while /usage is open.
 			// A fresh channel keeps a late reply from a previous panel out.
-			if c.Spend != nil && u.Sheet != nil && u.Sheet.usage {
+			if c.Spend != nil && u.usageOpen() {
 				if stopSpend == nil {
 					u.spendStatus = spendLoading
 					spendUpdates, stopSpend = startSpendWatch(ctx, c.Spend)
@@ -467,6 +514,16 @@ func Run(ctx context.Context, c Config) error {
 				}
 			}
 			s := snapshot()
+			if s.Connected && s.Generation != "" {
+				if s.Running {
+					observedRunning = s.Generation
+				} else if observedRunning == s.Generation {
+					observedRunning = ""
+					if s.Failure == "" && u.Notification.Kind != "error" {
+						notice("停止しました。", "")
+					}
+				}
+			}
 			if s.Connected && s.Selection != nil && !u.Busy {
 				if s.Generation == selectionGeneration && s.Selection.Revision > selectionRevision {
 					notice("モデルを切り替えました  "+selectionLabel(*s.Selection, u.Theme), "")
@@ -484,7 +541,7 @@ func Run(ctx context.Context, c Config) error {
 				if u.Picker != nil && u.Picker.Kind == "permission-unsupported" {
 					u.Picker = nil
 				}
-				permissionGeneration, u.PermissionDismissed = "", ""
+				permissionGeneration = ""
 			}
 			if c.WatchPermissions != nil && s.Connected && s.Running && !s.Permissions.Stopped && s.Generation != "" && cancelPermission == nil {
 				permissionGeneration = s.Generation
@@ -492,25 +549,24 @@ func Run(ctx context.Context, c Config) error {
 				cancelPermission = stop
 				go watchPermissions(watchCtx, s.Generation, c.WatchPermissions, permissionEvents)
 			}
-			u.Picker = refreshPermissionPicker(u.Picker, s)
-			if u.analysis == nil && s.Running && s.Permissions.Enabled && !s.Permissions.Stopped && len(s.Permissions.Pending) > 0 && s.Permissions.Pending[0].ID != u.PermissionDismissed && u.Picker == nil && u.Sheet == nil && !u.Busy && strings.TrimSpace(editor.Text()) == "" {
-				u.Picker = operationPermissionConfirmation(s, s.Permissions.Pending[0])
-			}
+			refreshPermissions(s)
+			// A draft (even a space or just an attachment) owns the input. New
+			// requests can update the header without capturing the next keystroke.
+			idle := u.cardUI.selected == "" && u.analysis == nil && u.Picker == nil && u.Sheet == nil && displayUI == nil && login == nil && purpose == nil && !u.Busy && editor.Text() == "" && u.attachments == "" && len(queued) == 0 && u.Scroll == 0 && u.Transcript == nil
+			reviews.sync(s, &u, idle && u.Picker == nil && !permissionReviewNeeded)
 			if permissionUnsupported && u.Picker != nil && u.Picker.permissionSelection != nil {
 				// The menu can already be open when the Host replies.
 				// Don't reopen an unsupported prompt on every Escape.
-				if u.Picker.Kind == "permission-once" {
-					u.PermissionDismissed = u.Picker.permissionSelection.operation.ID
-				}
 				u.Picker = &Picker{Kind: "permission-unsupported", Title: "権限", Hint: "この Host は複数端末での権限操作に対応していません。Host を更新してください"}
 			}
 			files.sync(s, &u, &editor)
+			showChat := u.analysis == nil && !u.usageOpen()
 			streaming := draftPhase(s.Progress) && !s.Progress.Done
 			// Ctrl+O changes rows above and below the viewport. Anchor the
 			// entry being read instead of treating the extra rows as appends.
-			detailsChanged := u.cache.conversation.details != u.ToolDetails
+			detailsChanged := u.cache.conversation.workChanged(u)
 			var anchor scrollAnchor
-			if u.analysis == nil && !u.HistoryTop && previousWidth > 0 && (previousWidth != width || detailsChanged) && previousView != ViewOrchestration &&
+			if showChat && !u.HistoryTop && previousWidth > 0 && (previousWidth != width || detailsChanged) && previousView != ViewOrchestration &&
 				(u.Scroll > 0 || u.Transcript != nil && u.Transcript.Last < s.After) {
 				anchor = topScrollAnchor(&u.cache.conversation, u.Scroll, previousConversationHeight, detailsChanged)
 				if anchor.id.ordinal == -1 && previousDraft != scrollDraft(s) {
@@ -524,7 +580,14 @@ func Run(ctx context.Context, c Config) error {
 					frame = RenderFrame(s, u, width, height)
 				}
 			}
-			if u.analysis == nil && u.HistoryTop && frame.View != ViewOrchestration {
+			if revealWork != 0 {
+				if scroll := u.revealedScroll(frame, revealWork); scroll != u.Scroll {
+					u.Scroll = scroll
+					frame = RenderFrame(s, u, width, height)
+				}
+				revealWork = 0
+			}
+			if showChat && u.HistoryTop && frame.View != ViewOrchestration {
 				u.Scroll = frame.ScrollMax
 				frame = RenderFrame(s, u, width, height)
 			}
@@ -548,17 +611,22 @@ func Run(ctx context.Context, c Config) error {
 			if u.Sheet != nil {
 				u.Sheet.Offset = frame.SheetOffset
 			}
-			if u.analysis == nil && !u.HistoryTop && frame.View != ViewOrchestration && previousView == frame.View && !detailsChanged && u.Scroll > 0 && previousWidth == width && previousHeight == height && (previousRows != frame.ConversationRows || previousStreaming != streaming) {
+			if showChat && !u.HistoryTop && frame.View != ViewOrchestration && previousView == frame.View && !detailsChanged && u.Scroll > 0 && previousWidth == width && previousHeight == height && (previousRows != frame.ConversationRows || previousStreaming != streaming) {
 				// Preserve the first visible canonical row when incoming data or
 				// the streaming pulse changes the available transcript height.
 				u.Scroll = max(0, u.Scroll+frame.ConversationRows-previousRows-frame.ConversationHeight+previousConversationHeight)
 				frame = RenderFrame(s, u, width, height)
 			}
-			if u.analysis == nil && frame.View != ViewOrchestration {
+			if showChat && frame.View != ViewOrchestration {
 				u.Scroll = min(u.Scroll, frame.ScrollMax)
 			}
-			if u.analysis == nil && frame.View == ViewOrchestration {
+			if showChat && frame.View != ViewChat {
 				u.OrchestrationScroll = frame.OrchestrationOffset
+				u.cardUI.anchor = frame.first
+			}
+			if u.cardUI.selected != "" && frame.overlay.w == 0 {
+				cardDetails.close(&u)
+				reviews.lostFocus = true
 			}
 			u.MenuOffset = frame.MenuOffset
 			if u.analysis != nil {
@@ -568,6 +636,8 @@ func Run(ctx context.Context, c Config) error {
 				if u.analysis.picker != nil {
 					u.analysis.picker.Offset = frame.PickerOffset
 				}
+				previousWidth = -1
+			} else if u.usageOpen() {
 				previousWidth = -1
 			} else {
 				previousWidth, previousHeight, previousRows = width, height, frame.ConversationRows
@@ -601,6 +671,32 @@ func Run(ctx context.Context, c Config) error {
 			return ctx.Err()
 		case <-tick:
 			dirty = true
+		case task := <-cardDetails.result:
+			cardDetails.result = nil
+			u.cardUI.request = task
+			u.cardUI.detailOffset = 0
+			dirty = true
+		case msg := <-transfers:
+			switch msg.Type {
+			case "saved":
+				notice("保存を開始しました", "")
+			case "transfer-error":
+				attachments.receive(msg)
+				notice("ファイル転送に失敗しました。下書きは残っています。", "warning")
+			default:
+				attachments.receive(msg)
+			}
+			u.attachments = attachments.summary()
+			dirty = true
+		case <-disconnected:
+			transfers, disconnected = nil, nil
+			if len(attachments.pending) > 0 {
+				attachments.pending = nil
+				attachments.failed = true
+				u.attachments = attachments.summary()
+				notice("転送が中断されました。下書きは残っています。", "warning")
+				dirty = true
+			}
 		case <-sizePoll:
 		case _, ok := <-c.Resize:
 			if !ok {
@@ -673,6 +769,12 @@ func Run(ctx context.Context, c Config) error {
 				dirty = true
 			}
 		case result := <-results:
+			if result.answerTo != "" && result.err == nil {
+				if d := reviews.drafts[result.answerTo]; d != nil {
+					d.sent = true
+					d.input.Clear()
+				}
+			}
 			u.HistoryLoading = false
 			u.Busy = false
 			if result.capabilities != nil {
@@ -714,7 +816,10 @@ func Run(ctx context.Context, c Config) error {
 					text := usertext.Failure("", result.err.Error(), provider)
 					var control *gateway.Error
 					if result.permissionGeneration != "" && errors.As(result.err, &control) && control.Code == "stale_permission_control" {
-						text = "権限や承認待ちが更新されました。/permissions で最新の内容を確認してください"
+						permissionReviewNeeded = true
+						u.Notification = Notification{}
+						dirty = true
+						continue
 					}
 					var exportErr *ExportError
 					if errors.As(result.err, &exportErr) {
@@ -725,7 +830,10 @@ func Run(ctx context.Context, c Config) error {
 					}
 					notice(text, "error")
 					if result.retry != nil {
-						u.Notification.Hint = "/retry で安全に再送できます（重複して送信されません）"
+						if result.stopStatus == "" {
+							u.Notification.Text = "受付を確認できません。"
+						}
+						u.Notification.Hint = "/retry で再送できます。"
 					}
 				} else if result.olderLoaded {
 					u.Scroll += result.olderStep
@@ -772,6 +880,40 @@ func Run(ctx context.Context, c Config) error {
 			if !ok || key.Name == "detach" {
 				return nil
 			}
+			if u.usageOpen() {
+				u.usageKey(key, frame)
+				dirty = true
+				continue
+			}
+			if !reviews.open() && !reviews.lostFocus && cardDetails.key(ctx, c, &u, frame, key) {
+				dirty = true
+				continue
+			}
+			if reviews.lostFocus || reviews.open() || (key.Name == "review" || key.Name == "workclick") && u.analysis == nil && purpose == nil && login == nil && displayUI == nil {
+				shown := snapshot()
+				if handled, answer := reviews.key(shown, &u, frame, key); handled {
+					dirty = true
+					if answer != nil {
+						send(submission{generation: shown.Generation, inputs: []inbox.Input{*answer}, legacyReply: !shown.QuestionsSupported})
+					}
+					continue
+				}
+			}
+			if key.Name == "workclick" {
+				if desktopLinks {
+					if url := u.linkClick(frame, key); url != "" {
+						if !requestDesktopURL(url) {
+							notice("リンクを開けませんでした", "warning")
+							dirty = true
+						}
+						continue
+					}
+				}
+				if id := u.workClick(frame, key); id != 0 && u.toggleWork(id) {
+					revealWork, dirty = id, true
+				}
+				continue
+			}
 			dirty = true
 			if displayUI != nil {
 				if displayUI.key(key, frame.Width, frame.View == ViewSplit, height) {
@@ -781,6 +923,9 @@ func Run(ctx context.Context, c Config) error {
 				}
 				u.displayNames = display.config.ModelNames
 				u.displayRouteMarks = display.config.RouteMarks
+				if u.splitConfig.HideWorkHistory != display.config.HideWorkHistory {
+					u.ToolDetails = false
+				}
 				u.splitConfig = display.config
 				continue
 			}
@@ -794,6 +939,13 @@ func Run(ctx context.Context, c Config) error {
 			}
 			if login != nil {
 				action, e := login.key(ctx, key, c.Connections)
+				if action == "delete" {
+					e = login.removeConnection(ctx, c, snapshot(), &u, &display)
+					if e == nil {
+						focusProvider = ""
+					}
+					action = ""
+				}
 				if action == "fetch" {
 					loginUpdates = login.fetch(ctx, c.Connections)
 					action = ""
@@ -846,6 +998,7 @@ func Run(ctx context.Context, c Config) error {
 					notice("ログイン処理が完了しました。", "")
 					continue
 				}
+				connectionSaved = action == "saved"
 				editor.replace("/model refresh")
 				queued <- Key{Name: "enter"}
 				continue
@@ -873,7 +1026,7 @@ func Run(ctx context.Context, c Config) error {
 					continue
 				}
 				if key.MouseY != 0 {
-					if frame.View == ViewSplit && key.MouseX > frame.ConversationWidth+3 && key.MouseY > 1 && key.MouseY <= 1+frame.OrchestrationHeight {
+					if frame.overSplitWork(key.MouseX, key.MouseY) || frame.View == ViewOrchestration && key.MouseY > frame.OrchestrationY && key.MouseY <= frame.OrchestrationY+frame.OrchestrationHeight {
 						delta := 3
 						if key.Name == "wheelup" {
 							delta = -delta
@@ -881,7 +1034,7 @@ func Run(ctx context.Context, c Config) error {
 						u.OrchestrationScroll = min(frame.OrchestrationMax, max(0, u.OrchestrationScroll+delta))
 						continue
 					}
-					if key.MouseX > frame.ConversationWidth || key.MouseY <= frame.ConversationY || key.MouseY > frame.ConversationY+frame.ConversationHeight {
+					if !frame.overHistory(key.MouseX, key.MouseY) {
 						continue
 					}
 				}
@@ -944,11 +1097,7 @@ func Run(ctx context.Context, c Config) error {
 						continue
 					}
 					login = dlg
-					if key.Name == "enter" && p.Selection == len(p.Catalog.Models)+1 {
-						login.show(loginManual)
-					} else {
-						loginUpdates = login.fetch(ctx, c.Connections)
-					}
+					loginUpdates = login.fetch(ctx, c.Connections)
 					u.Picker = login.picker
 					continue
 				}
@@ -957,7 +1106,7 @@ func Run(ctx context.Context, c Config) error {
 						// Rendering updates Offset on the event loop. Detach the
 						// picker value before the background loader copies it.
 						picker := *p
-						start("loading older public messages", func(ctx context.Context) commandResult {
+						start("以前の発言を読み込み中", func(ctx context.Context) commandResult {
 							older, err := loadOlderPublicPicker(ctx, c.Client, c.ID, &picker, delta)
 							return commandResult{picker: older, err: err}
 						})
@@ -978,9 +1127,7 @@ func Run(ctx context.Context, c Config) error {
 				}
 				switch key.Name {
 				case "escape":
-					if p.Kind == "permission-once" {
-						u.PermissionDismissed = p.permissionSelection.operation.ID
-					}
+					reviews.rememberPermission(p)
 					if p.back != nil || p.Kind == "fast" {
 						u.Picker = p.back
 					} else if p.Kind == "effort" {
@@ -1018,9 +1165,19 @@ func Run(ctx context.Context, c Config) error {
 					if len(p.Options) == 0 {
 						continue
 					}
+					if p.Kind == "work-history" {
+						id := p.workRows[p.Selection]
+						u.Picker = nil
+						if u.toggleWork(id) {
+							revealWork = id
+						} else {
+							notice("作業履歴を開き直してください", "warning")
+						}
+						continue
+					}
 					commit := func(m modelcatalog.Model, effort llm.ReasoningEffort, fast bool) {
 						if c.SelectModel == nil || s.Selection == nil {
-							notice("model switching unavailable", "warning")
+							notice("この会話ではモデルを切り替えられません。", "warning")
 							return
 						}
 						selected := sessionstore.RuntimeSelection{Version: 1, RequestID: uuid.New().String(), Provider: p.Provider, Model: m.ID, Name: m.Name, Effort: effort, ContextWindow: m.ContextWindow, Fast: fast}
@@ -1032,7 +1189,7 @@ func Run(ctx context.Context, c Config) error {
 					}
 					if p.Kind == "copy" {
 						u.Picker = nil
-						start("copying the selected messages", func(ctx context.Context) commandResult {
+						start("選んだ発言をコピー中", func(ctx context.Context) commandResult {
 							if p.copyAll() {
 								return clipboardResult(prepareConversationCopy(ctx, c.Client, c.ID, p.CopyThrough, true))
 							}
@@ -1040,14 +1197,13 @@ func Run(ctx context.Context, c Config) error {
 						})
 						continue
 					}
-					if p.Kind == "permission-changed" {
-						u.Picker = permissionPicker(s)
-						continue
-					}
 					if p.permissionSelection != nil {
 						// The host snapshot may have advanced between drawing and Enter.
-						if next := refreshPermissionPicker(p, s); next != p {
-							u.Picker = next
+						if refreshPermissions(s) {
+							continue
+						}
+						if p.Kind == "permissions" && p.Selection < len(permissionModes) && permissionModes[p.Selection] == s.Permissions.Mode {
+							u.Picker = nil
 							continue
 						}
 						if permissionGeneration != s.Generation || permissionConnection.Request == nil {
@@ -1055,27 +1211,42 @@ func Run(ctx context.Context, c Config) error {
 							continue
 						}
 					}
-					if p.Kind == "permissions" {
-						if p.Selection >= 3 {
-							u.Picker = operationPermissionConfirmation(s, p.permissionSelection.Pending[p.Selection-3])
-							continue
-						}
+					if p.Kind == "permissions" && p.Selection < len(permissionModes) {
 						mode := permissionModes[p.Selection]
 						request := permissionConnection.Request
 						u.Picker = nil
-						start("changing Session permissions", func(ctx context.Context) commandResult {
+						start("権限を変更中", func(ctx context.Context) commandResult {
 							out, err := request(ctx, permission.ControlRequest{Action: "set_mode", Expected: p.permissionSelection.Revision, Mode: mode})
 							return commandResult{permissionGeneration: s.Generation, text: "権限を変更しました: " + mode.Label(), err: err, permissionSnapshot: &out.Snapshot}
 						})
 						continue
 					}
-					if p.Kind == "permission-once" {
+					if p.permissionSelection != nil {
+						if p.Kind == "permissions" {
+							if op, ok := p.permissionSelection.operationAt(p.Selection); ok {
+								u.Picker = reviews.approval(s, op)
+								continue
+							}
+						}
 						request := permissionConnection.Request
 						action := permissionControlAction(p)
+						status := "操作を拒否しました。"
+						switch action.Action {
+						case "remember":
+							status = "この会話と配下で、今後も同じ操作を許可します。"
+						case "forget":
+							status = "この会話と配下の「今後も許可」を解除しました。"
+						case "decide":
+							if action.Allow {
+								status = "今回だけ許可しました。"
+							}
+						default:
+							continue
+						}
 						u.Picker = nil
-						start("recording human permission decision", func(ctx context.Context) commandResult {
+						start("権限の操作を送信中", func(ctx context.Context) commandResult {
 							out, err := request(ctx, action)
-							return commandResult{permissionGeneration: s.Generation, text: "Permission decision recorded", err: err, permissionSnapshot: &out.Snapshot}
+							return commandResult{permissionGeneration: s.Generation, text: status, err: err, permissionSnapshot: &out.Snapshot}
 						})
 						continue
 					}
@@ -1091,7 +1262,7 @@ func Run(ctx context.Context, c Config) error {
 							_, err := c.Client.Open(ctx, host.Resume, c.ID)
 							var reply *gateway.Error
 							if errors.As(err, &reply) && reply.Code == "writer_owned" {
-								return commandResult{text: "この会話はすでに使用中です。再開は行いませんでした。", kind: "warning"}
+								return commandResult{text: "この会話は使用中のため、再開できませんでした。", kind: "warning"}
 							}
 							return commandResult{text: "会話を再開しました。", err: err}
 						})
@@ -1127,6 +1298,7 @@ func Run(ctx context.Context, c Config) error {
 									if value == "all" {
 										q.Selection = 1
 									}
+									q.applied = q.Selection + 1
 									return commandResult{picker: q}
 								})
 							} else {
@@ -1152,7 +1324,7 @@ func Run(ctx context.Context, c Config) error {
 							continue
 						}
 						current := s.Selection
-						start("loading "+b.Name+" catalog", func(ctx context.Context) commandResult {
+						start(b.Name+" のモデル一覧を取得中…", func(ctx context.Context) commandResult {
 							catalog := b.Catalog
 							if c.ProviderCatalog != nil {
 								var e error
@@ -1170,7 +1342,7 @@ func Run(ctx context.Context, c Config) error {
 							next.capability(modelcatalog.Capabilities{Tools: b.Tools, ToolBridge: b.ToolBridge})
 							next.Providers = p.Providers
 							next.Revision = p.Revision
-							next.Title = b.Name + " · Model"
+
 							next.back = p
 							next.withModelActions(c.Connections)
 							result := commandResult{picker: next}
@@ -1204,9 +1376,9 @@ func Run(ctx context.Context, c Config) error {
 					if p.Kind == "response-export" {
 						choice := p.Responses[p.Selection]
 						u.Picker = nil
-						start("exporting canonical agent response", func(ctx context.Context) commandResult {
+						start("応答を書き出し中", func(ctx context.Context) commandResult {
 							path, err := ExportResponse(ctx, c.Client, c.ID, choice, c.ExportDirectory)
-							return commandResult{text: "exported to " + path, err: err}
+							return commandResult{text: "書き出しました　" + path, err: err}
 						})
 						continue
 					}
@@ -1227,7 +1399,7 @@ func Run(ctx context.Context, c Config) error {
 					}
 					canceledWaiting = true
 					u.Outbox = ""
-					notice("stopped waiting; the input may already be committed and will appear above if so", "warning")
+					notice("待機を中止しました。依頼は受付済みの可能性があります。", "warning")
 					continue
 				}
 				editor.Clear()
@@ -1240,6 +1412,18 @@ func Run(ctx context.Context, c Config) error {
 			// A file completion edits the composer. Other pickers and sheets
 			// own their input, even while waiting for a new page.
 			if u.Sheet != nil || u.Picker != nil && u.Picker.Kind != "file" {
+				continue
+			}
+			if key.Name == "workpicker" && !key.Paste && !u.Busy {
+				if p := u.workPicker(frame); p != nil {
+					u.Picker = p
+				} else if u.splitConfig.HideWorkHistory {
+					notice("/display でチャットの作業履歴を表示できます", "")
+				} else if u.ToolDetails {
+					notice("Ctrl+O で作業をまとめて表示できます", "")
+				} else {
+					notice("画面内に開閉できる作業履歴がありません", "")
+				}
 				continue
 			}
 			// Ctrl+O switches the conversation's tool calls between grouped
@@ -1276,7 +1460,7 @@ func Run(ctx context.Context, c Config) error {
 						return commandResult{olderLoaded: true, transcriptTop: true}
 					})
 				} else if s.OlderDropped && !u.Busy {
-					startHistory("loading first canonical history page", func(ctx context.Context, _ uint64) commandResult {
+					startHistory("会話の先頭を読み込み中", func(ctx context.Context, _ uint64) commandResult {
 						page, err := loadTranscriptPage(ctx, c.Client, c.ID, 0, s.After, false)
 						return commandResult{transcript: page, transcriptTop: true, err: err}
 					})
@@ -1312,7 +1496,7 @@ func Run(ctx context.Context, c Config) error {
 			if key.Name == "pageup" {
 				u.HistoryTop = false
 				if u.View.effective(width) == ViewOrchestration {
-					step := max(1, frame.OrchestrationHeight)
+					step := max(1, frame.pageRows)
 					if wheel || lineScroll {
 						step = scrollStep
 					}
@@ -1335,7 +1519,7 @@ func Run(ctx context.Context, c Config) error {
 						return commandResult{olderLoaded: true, olderStep: step, err: err}
 					})
 				} else if u.Scroll >= frame.ScrollMax && older && boundary > 1 && !u.Busy {
-					startHistory("loading earlier canonical history", func(ctx context.Context, _ uint64) commandResult {
+					startHistory("以前の会話を読み込み中", func(ctx context.Context, _ uint64) commandResult {
 						page, err := loadTranscriptPage(ctx, c.Client, c.ID, boundary, s.After, true)
 						return commandResult{transcript: page, err: err}
 					})
@@ -1347,7 +1531,7 @@ func Run(ctx context.Context, c Config) error {
 			if key.Name == "pagedown" {
 				u.HistoryTop = false
 				if u.View.effective(width) == ViewOrchestration {
-					step := max(1, frame.OrchestrationHeight)
+					step := max(1, frame.pageRows)
 					if wheel || lineScroll {
 						step = scrollStep
 					}
@@ -1356,7 +1540,7 @@ func Run(ctx context.Context, c Config) error {
 				}
 				if u.Scroll == 0 && u.Transcript != nil && u.Transcript.Last < s.After && !u.Busy {
 					boundary := u.Transcript.Last
-					startHistory("loading later canonical history", func(ctx context.Context, _ uint64) commandResult {
+					startHistory("続きの会話を読み込み中", func(ctx context.Context, _ uint64) commandResult {
 						page, err := loadTranscriptPage(ctx, c.Client, c.ID, boundary, s.After, false)
 						return commandResult{transcript: page, transcriptTop: true, err: err}
 					})
@@ -1383,13 +1567,17 @@ func Run(ctx context.Context, c Config) error {
 				complete.apply(&editor, s, &u)
 				continue
 			}
-			if key.Paste {
+			if key.Name == "backspace" && !key.Paste && editor.Text() == "" && attachments.removeLast() {
+				u.attachments = attachments.summary()
+				continue
+			}
+			if key.Paste && desktop == nil {
 				// Files dragged onto the terminal arrive as Windows paths; the
 				// sandbox has them in its drop directory once they were sent.
 				var missing []string
 				key.Text, missing = mapDroppedPaths(key.Text, DropDirectory())
 				if len(missing) > 0 {
-					notice("not in the sandbox yet: "+strings.Join(missing, ", ")+"; drop them on the sandbox's .cmd in Windows first", "warning")
+					notice("転送を確認できません。ファイルを端末にドロップするか、Windows 側の転送コマンドで送ってください。 "+strings.Join(missing, "、"), "warning")
 				}
 			}
 			if key.Name != "enter" {
@@ -1406,7 +1594,7 @@ func Run(ctx context.Context, c Config) error {
 				continue
 			}
 			if u.Busy {
-				notice("request pending; ^C cancels waiting", "warning")
+				notice("処理結果を待っています。", "warning")
 				continue
 			}
 			u.Notification = Notification{}
@@ -1424,9 +1612,28 @@ func Run(ctx context.Context, c Config) error {
 			}
 			complete.resetMenu(&u)
 			line := editor.Expanded()
+			_, isCommand := submittedCommand(line)
+			if !isCommand {
+				if len(attachments.pending) > 0 {
+					notice("添付ファイルを転送中です。完了後に送信してください。", "")
+					continue
+				}
+				if attachments.failed {
+					attachments.failed = false
+					notice("転送できなかったファイルがあります。再度ドロップするか、Enterで残りを送信します。", "warning")
+					continue
+				}
+				line = attachments.submit(line)
+				u.attachments = ""
+			}
 			editor.Clear()
 			if strings.TrimSpace(line) == "" {
 				continue
+			}
+			// A new submission with an empty queue is a fresh interaction.
+			// Do not suppress unrelated prompts for the rest of the session.
+			if len(s.Permissions.Pending) == 0 {
+				permissionReviewNeeded = false
 			}
 			command, registered := submittedCommand(line)
 			if !registered {
@@ -1445,7 +1652,7 @@ func Run(ctx context.Context, c Config) error {
 					notice("usage: /model versions [latest | all]", "warning")
 					continue
 				}
-				start("model versions", func(ctx context.Context) commandResult {
+				start("モデルの世代を確認中", func(ctx context.Context) commandResult {
 					if c.ModelVersions == nil {
 						return commandResult{text: "model versions unavailable in this host", kind: "warning"}
 					}
@@ -1470,6 +1677,7 @@ func Run(ctx context.Context, c Config) error {
 					notice("usage: /permissions (choose and confirm interactively)", "warning")
 					continue
 				}
+				permissionReviewNeeded = false
 				u.Picker, u.Sheet = permissionPicker(s), nil
 			case "/view":
 				if len(parts) == 1 {
@@ -1633,12 +1841,12 @@ func Run(ctx context.Context, c Config) error {
 					continue
 				}
 				if len(parts) == 1 {
-					u.Picker, u.Sheet = commandPicker("Export as Markdown", []string{"Latest response", "Full conversation", "Choose a response…"}, []string{"/export last", "/export all", "/export pick"}), nil
+					u.Picker, u.Sheet = exportMenu(), nil
 					continue
 				}
 				through := s.After
 				if parts[1] == "pick" {
-					start("loading exportable canonical responses", func(ctx context.Context) commandResult {
+					start("応答を読み込み中", func(ctx context.Context) commandResult {
 						through, err := exportBoundary(ctx, c.Client, c.ID, through)
 						if err != nil {
 							return commandResult{err: err}
@@ -1649,7 +1857,7 @@ func Run(ctx context.Context, c Config) error {
 					continue
 				}
 				all := parts[1] == "all"
-				start("exporting canonical public conversation", func(ctx context.Context) commandResult {
+				start("会話を書き出し中", func(ctx context.Context) commandResult {
 					through, err := exportBoundary(ctx, c.Client, c.ID, through)
 					if err != nil {
 						return commandResult{err: err}
@@ -1660,7 +1868,7 @@ func Run(ctx context.Context, c Config) error {
 					} else {
 						path, err = ExportLastResponse(ctx, c.Client, c.ID, through, c.ExportDirectory)
 					}
-					return commandResult{text: "exported to " + path, err: err}
+					return commandResult{text: "書き出しました　" + path, err: err}
 				})
 			case "/copy":
 				if len(parts) > 2 || len(parts) == 2 && parts[1] != "last" && parts[1] != "all" {
@@ -1670,7 +1878,7 @@ func Run(ctx context.Context, c Config) error {
 				if len(parts) == 1 {
 					u.Sheet = nil
 					through := s.After
-					start("loading public messages", func(ctx context.Context) commandResult {
+					start("発言を読み込み中", func(ctx context.Context) commandResult {
 						through, err := exportBoundary(ctx, c.Client, c.ID, through)
 						if err != nil {
 							return commandResult{err: err}
@@ -1682,7 +1890,7 @@ func Run(ctx context.Context, c Config) error {
 				}
 				last := len(parts) == 2 && parts[1] == "last"
 				through := s.After
-				start("copying the public conversation", func(ctx context.Context) commandResult {
+				start("発言をコピー中", func(ctx context.Context) commandResult {
 					through, err := exportBoundary(ctx, c.Client, c.ID, through)
 					if err != nil {
 						return commandResult{err: err}
@@ -1690,7 +1898,7 @@ func Run(ctx context.Context, c Config) error {
 					if last {
 						return clipboardTextResult(LastResponseText(ctx, c.Client, c.ID, through))
 					}
-					return clipboardResult(prepareConversationCopy(ctx, c.Client, c.ID, through, false))
+					return clipboardResult(prepareConversationCopy(ctx, c.Client, c.ID, through, true))
 				})
 			case "/usage":
 				u.Sheet = &Sheet{usage: true}
@@ -1707,9 +1915,9 @@ func Run(ctx context.Context, c Config) error {
 				if refresh && c.RefreshModelCatalog != nil {
 					fetch = c.RefreshModelCatalog
 				}
-				focusID := focusProvider
-				focusProvider = ""
-				start("loading model catalog", func(ctx context.Context) commandResult {
+				focusID, saved := focusProvider, connectionSaved
+				focusProvider, connectionSaved = "", false
+				start("モデル一覧を取得中…", func(ctx context.Context) commandResult {
 					selectionSnapshot := s
 					if current == nil {
 						// A startup command can precede the first subscription.
@@ -1777,11 +1985,13 @@ func Run(ctx context.Context, c Config) error {
 							for i, v := range p.Providers {
 								if v.ID == focusID {
 									p.Selection = i
-									p.Hint = "保存しました。推論は未確認です"
 									break
 								}
 							}
 						}
+					}
+					if saved && p.Hint == "" {
+						p.Hint = "接続設定を保存しました。"
 					}
 					if selectionSnapshot.PendingSelection != nil {
 						p.Revision = selectionSnapshot.PendingSelection.Revision
@@ -1807,14 +2017,15 @@ func Run(ctx context.Context, c Config) error {
 				case retry == nil:
 					notice("再送待ちの依頼はありません。", "")
 				case retry.generation != s.Generation:
-					notice("会話が再起動されたため、以前の依頼は再送していません。", "warning")
+					notice("会話が再起動したため再送していません。履歴を確認してください。", "warning")
+				case retry.legacyReply && reviews.drafts[retry.inputs[retry.next].AnswerTo] == nil:
+					notice("回答済みのため再送していません。履歴を確認してください。", "warning")
 				default:
 					send(*retry)
 				}
 			case "/stop":
 				if len(parts) == 1 {
-					p := commandPicker("Stop", []string{"Sub-agents: cancel every child agent", "Main agent: interrupt its current work (sub-agents go on)", "Main agent and sub-agents", "Session: stop now (/resume restarts it)"}, []string{"/stop sub", "/stop main", "/stop main+sub", "/stop session"})
-					p.Selection = 1 // interrupting the main agent loses nothing
+					p := stopPicker(s, u)
 					u.Picker, u.Sheet = p, nil
 					continue
 				}
@@ -1826,7 +2037,17 @@ func Run(ctx context.Context, c Config) error {
 				}
 				stopSession(chosen...)
 			case "/login":
-				if c.Login != nil || c.Connections != nil {
+				if len(parts) == 2 && parts[1] == "manual" {
+					if c.Connections == nil {
+						notice("この端末では接続先を管理できません。", "warning")
+						continue
+					}
+					login = manualLogin(c.Connections)
+					u.Picker, u.Sheet = login.picker, nil
+					continue
+				}
+				manualHelp := len(parts) == 2 && parts[1] == "help"
+				if !manualHelp && (c.Login != nil || c.Connections != nil) {
 					openLogin("")
 					continue
 				}
@@ -1834,9 +2055,11 @@ func Run(ctx context.Context, c Config) error {
 					"Codex: Bash で codex login を実行してください。",
 					"Claude: 別の Bash で claude を起動し、その中で /login を実行してください。",
 					"ログイン後は /model refresh、または /model で接続先を選んでください。",
-					"",
-					"OpenCode Go: OpenCode の管理画面で Go の API キーをコピーし、別の Bash で次を実行してください。キーは画面に出ません。",
 				}}
+				if !manualHelp {
+					continue
+				}
+				u.Sheet.Lines = append(u.Sheet.Lines, "", "OpenCode Go: OpenCode の管理画面で Go の API キーをコピーし、別の Bash で次を実行してください。キーは画面に出ません。")
 				if !buildfeatures.OpenCodeGoEnabled {
 					u.Sheet.Lines = append(u.Sheet.Lines[:3], buildfeatures.OpenCodeGoDisabledMessage)
 					continue
@@ -1855,7 +2078,7 @@ func Run(ctx context.Context, c Config) error {
 					notice("unknown command "+parts[0]+"; type / or /help", "warning")
 					continue
 				}
-				start("request pending", func(ctx context.Context) commandResult {
+				start("処理結果を待っています。", func(ctx context.Context) commandResult {
 					text, ok := c.Command(ctx, line)
 					kind := ""
 					if !ok {

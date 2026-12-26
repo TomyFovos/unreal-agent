@@ -39,6 +39,10 @@ Press **P** to add an editable preset to the draft. Existing model choices and r
 
 ## Delegate by purpose
 
+For a compatible API the user has authorized, run `unreal-agent subagent providers` inside the Session or call SubagentStart with `{"action":"providers","template":"*"}`. Pass the listed IDs to `--provider` and `--model` exactly, including slashes in the model ID. A display name may differ from the provider ID. Omit `--effort` for Chat Completions.
+
+This local lookup makes no inference request. Registration alone cannot confirm availability or quota. The candidate settings above control automatic fallback.
+
 From a Session with delegation access, list the available purposes. Replace `review` with an enabled ID from the result.
 
 ```sh

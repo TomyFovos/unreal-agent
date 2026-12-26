@@ -163,6 +163,7 @@ func TestTranscriptPagesBeyondLiveDisplayWindowAndReturnToFollow(t *testing.T) {
 }
 
 func TestScrollResizeAndModalSeparation(t *testing.T) {
+	t.Setenv("LC_ALL", "C.UTF-8")
 	f := conversationFixture("FIRST\n" + strings.Repeat("canonical 日本語 line which wraps on a narrow display\n", 100) + "LATEST")
 	keys := make(chan Key, 16)
 	out := &screenObserver{}
@@ -194,7 +195,7 @@ func TestScrollResizeAndModalSeparation(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(out.text(), "Analyze") })
 	keys <- Key{Name: "down"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Analysis") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "Usage") && strings.Contains(out.text(), "D details") })
 	keys <- Key{Name: "pagedown"}
 	keys <- Key{Name: "escape"}
 	keys <- Key{Name: "escape"}
@@ -236,8 +237,10 @@ func TestResizeKeepsTopVisibleEntry(t *testing.T) {
 	}()
 	waitFor(t, func() bool { return strings.Contains(out.text(), "LATEST") })
 	keys <- Key{Name: "historyhome"}
-	const top = 2 // header and the Split title (or an empty row in Chat)
-	topRow := func() string { return strings.Split(out.text(), "\n")[top] }
+	// No title row pushes the transcript down when the work pane appears.
+	topRow := func() string {
+		return strings.Split(out.text(), "\n")[2]
+	}
 	waitFor(t, func() bool { return strings.Contains(topRow(), "FIRST") })
 	for range 14 { // FIRST + blank gap, then 12 visual rows into the target
 		keys <- Key{Name: "down"}
@@ -253,7 +256,11 @@ func TestResizeKeepsTopVisibleEntry(t *testing.T) {
 		if row := topRow(); !strings.HasPrefix(strings.TrimSpace(row), "target-06 ") {
 			t.Fatalf("terminal width %d: top row = %q, want target-06", w, row)
 		}
-		if split := strings.HasPrefix(strings.Split(out.text(), "\n")[1], "Chat"); split != (w >= 120) {
+		lines := strings.Split(out.text(), "\n")
+		if lines[1] != "" {
+			t.Fatalf("terminal width %d: expected a blank row below header, got %q", w, lines[1])
+		}
+		if split := strings.Contains(lines[2], "メイン"); strings.HasPrefix(lines[2], "Chat") || split != (w >= 120) {
 			t.Fatalf("terminal width %d: Split = %t", w, split)
 		}
 	}
@@ -305,11 +312,15 @@ func TestScrollDoesNotJumpOnStreamingAndCanonicalReplacement(t *testing.T) {
 	}
 	keys <- Key{Text: "/help"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "「/」でコマンドを検索") })
+	const searchHint = "入力欄で / を押して検索"
+	waitFor(t, func() bool { return strings.Contains(out.text(), searchHint) })
+	keys <- Key{Name: "pagedown"}
+	waitFor(t, func() bool { return !strings.Contains(out.text(), searchHint) })
 	keys <- Key{Name: "pageup"}
+	waitFor(t, func() bool { return strings.Contains(out.text(), searchHint) })
 	keys <- Key{Name: "escape"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "scrollback:") && !strings.Contains(out.text(), "「/」でコマンドを検索")
+		return strings.Contains(out.text(), "scrollback:") && !strings.Contains(out.text(), searchHint)
 	})
 	if a, b := visibleEntryRange(out); a != lo || b != hi {
 		t.Fatal("help page navigation changed transcript")

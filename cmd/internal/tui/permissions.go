@@ -98,8 +98,11 @@ func refreshPermissionPicker(p *Picker, s Snapshot) *Picker {
 	}
 	old, current := p.permissionSelection, s.Permissions
 	if old.generation == s.Generation && old.Revision == current.Revision && old.Enabled == current.Enabled &&
-		old.Stopped == current.Stopped && old.Mode == current.Mode && slices.Equal(old.Pending, current.Pending) {
+		old.Stopped == current.Stopped && old.Mode == current.Mode && old.Remembered == current.Remembered && slices.Equal(old.Pending, current.Pending) {
 		return p
+	}
+	if p.Kind == "permission-once" && (!current.Enabled || current.Stopped || old.Mode != current.Mode) {
+		return nil
 	}
 	if !current.Enabled || current.Stopped || len(p.Options) == 0 {
 		return permissionPicker(s)
@@ -111,16 +114,16 @@ func refreshPermissionPicker(p *Picker, s Snapshot) *Picker {
 				next.Selection = p.Selection
 				return next
 			}
-		} else if p.Selection < 3 {
+		} else if p.Selection < len(permissionModes) {
 			// On reconnect an untouched menu can follow the current mode.
 			// Never carry a different choice over to a new revision.
 			if len(old.Pending) == 0 && len(current.Pending) == 0 && permissionModes[p.Selection] == old.Mode {
 				return permissionPicker(s)
 			}
-		} else {
-			if i := slices.Index(current.Pending, old.Pending[p.Selection-3]); i >= 0 {
+		} else if op, ok := old.operationAt(p.Selection); ok && old.Mode == current.Mode {
+			if i := slices.Index(current.Pending, op); i >= 0 {
 				next := permissionPicker(s)
-				next.Selection = i + 3
+				next.Selection = i + len(permissionModes)
 				return next
 			}
 		}
@@ -128,13 +131,23 @@ func refreshPermissionPicker(p *Picker, s Snapshot) *Picker {
 		// that arrived while this menu was open. Require a fresh selection.
 	}
 	// A pending Enter must neither grant the next operation nor set a mode.
-	return &Picker{Kind: "permission-changed", Title: "確認対象が変わりました", Options: []string{"権限一覧に戻る"}}
+	return nil
 }
 
 var permissionModes = [...]permission.Mode{permission.ReadOnly, permission.Ask, permission.FullAccess}
 
+// The first rows change mode. A trailing "forget" action is never a
+// pending operation, even when the list grows while it is selected.
+func (v *permissionSelection) operationAt(row int) (permission.Pending, bool) {
+	i := row - len(permissionModes)
+	if i < 0 || i >= len(v.Pending) {
+		return permission.Pending{}, false
+	}
+	return v.Pending[i], true
+}
+
 func permissionPicker(s Snapshot) *Picker {
-	p := &Picker{Kind: "permissions", Title: "Permissions · " + s.Permissions.Mode.Label(), Hint: "権限を選んでください", permissionSelection: permissionView(s), Options: []string{"Read Only · 読むだけ", "Ask · 書き込みと実行の前に確認", "Full Access · 確認なし。OS の隔離ではありません"}}
+	p := &Picker{Kind: "permissions", Title: "Permissions", permissionSelection: permissionView(s), Options: []string{"Read Only · 読み取り操作のみ許可", "Ask · 書き込みや一部の実行前に確認", "Full Access · 許可された範囲で確認なしに実行"}}
 	if s.Permissions.Stopped {
 		p.Title = "Permissions · 停止中"
 		p.Options = nil
@@ -152,22 +165,36 @@ func permissionPicker(s Snapshot) *Picker {
 	case permission.FullAccess:
 		p.Selection = 2
 	}
+	p.applied = p.Selection + 1
 	for _, op := range s.Permissions.Pending {
 		p.Options = append(p.Options, "確認: "+SafeText(op.Tool)+" · "+SafeText(op.Scope))
+	}
+	if n := s.Permissions.Remembered; n > 0 {
+		p.Options = append(p.Options, fmt.Sprintf("この会話と配下の「今後も許可」をすべて解除（%d件）", n))
 	}
 	return p
 }
 
-// operationPermissionConfirmation shows what will run first and starts on
-// Allow once; Deny is one step down.
+// Only selectable decisions go in Options. Instructions and key hints are
+// outside the cursor range. Older hosts never offer a reusable grant.
 func operationPermissionConfirmation(s Snapshot, op permission.Pending) *Picker {
-	p := &Picker{Kind: "permission-once", Title: "Allow " + toolLabel(SafeText(op.Tool)) + "?", Options: []string{"Allow once", "Deny"}, permissionSelection: permissionView(s), Instructions: []string{SafeText(op.Scope)}}
-	p.permissionSelection.operation = op
-	if op.Tool == "Bash" {
-		p.Footer = append(p.Footer, "Runs as you, with your files, network and credentials; no OS sandbox.")
+	options := []string{"今回だけ許可"}
+	if op.CanRemember {
+		options = append(options, "今後も許可（この会話と配下の同じ操作）")
 	}
-	p.Footer = append(p.Footer,
-		"Esc: answer later in /permissions. /stop cancels the operation.")
+	p := &Picker{
+		Kind: "permission-once", Title: toolLabel(SafeText(op.Tool)) + " を許可しますか？",
+		Options: append(options, "拒否"), permissionSelection: permissionView(s),
+		Instructions: []string{SafeText(op.Scope)},
+		Footer:       []string{"Esc 閉じる　/permissions で再確認"},
+	}
+	switch {
+	case !op.CanRemember:
+		p.Footer = append(p.Footer, "この操作は許可を記憶できません。")
+	case op.Tool == "write" || op.Tool == "edit":
+		p.Footer = append(p.Footer, "「今後も許可」はこのファイルへの同種の変更すべてに適用します。")
+	}
+	p.permissionSelection.operation = op
 	return p
 }
 
@@ -178,21 +205,23 @@ func toolLabel(name string) string {
 	return name
 }
 
-// permissionGrants reports whether confirming the picker's selection grants.
 func permissionGrants(p *Picker) bool {
-	switch p.Kind {
-	case "permission-once":
-		return p.Selection == 0
-	}
-	return false
+	return p != nil && p.Kind == "permission-once" && (p.Selection == 0 || p.Selection == 1 && p.permissionSelection.operation.CanRemember)
 }
 
 func permissionControlAction(p *Picker) permission.ControlRequest {
-	r := permission.ControlRequest{Expected: p.permissionSelection.Revision}
+	v := p.permissionSelection
+	r := permission.ControlRequest{Expected: v.Revision}
 	if p.Kind == "permission-once" {
-		r.Action = "decide"
-		r.Operation = p.permissionSelection.operation.ID
-		r.Allow = permissionGrants(p)
+		r.Operation = v.operation.ID
+		if v.operation.CanRemember && p.Selection == 1 {
+			r.Action = "remember"
+		} else {
+			r.Action = "decide"
+			r.Allow = permissionGrants(p)
+		}
+	} else if p.Kind == "permissions" && v.Remembered > 0 && p.Selection == len(permissionModes)+len(v.Pending) {
+		r.Action = "forget"
 	}
 	return r
 }

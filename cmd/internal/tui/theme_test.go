@@ -45,23 +45,28 @@ func TestRoleColorSGR(t *testing.T) {
 		name                     string
 		truecolor, indexed, ansi string
 	}{
-		{bandSession, "band.session", "38;2;238;237;254;48;2;60;52;137", "38;5;255;48;5;55", "97;45"},
-		{bandOK, "band.ok", "38;2;225;245;238;48;2;8;80;65", "38;5;194;48;5;23", "30;42"},
-		{bandWarn, "band.warn", "38;2;250;238;218;48;2;99;56;6", "38;5;230;48;5;94", "30;43"},
-		{bandBad, "band.bad", "38;2;252;235;235;48;2;121;31;31", "38;5;224;48;5;88", "97;41"},
-		{bandNeutral, "band.neutral", "38;2;211;209;199;48;2;44;44;42", "38;5;252;48;5;236", "97;100"},
-		{chipColor, "chip", "38;2;211;209;199;48;2;36;36;42", "38;5;252;48;5;235", "97;100"},
-		{chipBad, "chip.bad", "38;2;252;235;235;48;2;80;19;19", "38;5;224;48;5;52", "97;41"},
-		{cardColor, "card", "39;48;2;31;31;37", "39;48;5;235", "39"},
-		{youBlock, "youBlock", "39;48;2;34;34;42", "39;48;5;235", "39"},
-		{badgeColor, "badge", "38;2;241;239;232;48;2;68;68;65", "38;5;255;48;5;238", "97;100"},
-		{stateRun, "s.run", "38;2;93;202;165", "38;5;79", "36"},
-		{stateStall, "s.stall", "38;2;250;199;117", "38;5;222", "33"},
-		{stateBad, "s.bad", "38;2;240;149;149", "38;5;210", "31"},
-		{stateDone, "s.done", "38;2;151;196;89", "38;5;149", "32"},
-		{stateMain, "s.main", "38;2;175;169;236", "38;5;147", "35"},
-		{stateYou, "s.you", "38;2;133;183;235", "38;5;111", "36"},
-		{dimColor, "dim", "38;2;134;132;124", "38;5;244", "2"},
+		{headerBand, "header.band", "38;2;198;198;198;48;2;30;30;30", "38;5;251;48;5;234", "37;40"},
+		{headerRule, "header.rule", "38;2;102;102;102", "38;5;241", "37"},
+		{bandSession, "band.session", "38;2;167;139;250;48;2;31;31;31", "38;5;141;48;5;234", "95;40"},
+		{bandOK, "band.ok", "38;2;167;139;250;48;2;31;31;31", "38;5;141;48;5;234", "95;40"},
+		{bandWarn, "band.warn", "38;2;253;224;71;48;2;31;31;31", "38;5;221;48;5;234", "93;40"},
+		{bandBad, "band.bad", "38;2;248;113;113;48;2;31;31;31", "38;5;203;48;5;234", "91;40"},
+		{bandNeutral, "band.neutral", "38;2;142;142;142;48;2;31;31;31", "38;5;245;48;5;234", "37;40"},
+		{chipColor, "chip", "38;2;234;234;234;48;2;31;31;31", "38;5;255;48;5;234", "97;40"},
+		{chipBad, "chip.bad", "38;2;248;113;113;48;2;31;31;31", "38;5;203;48;5;234", "91;40"},
+		{cardColor, "card", "39;48;2;31;31;31", "39;48;5;234", "39"},
+		{cardAltColor, "cardAlt", "39;48;2;31;31;31", "39;48;5;234", "39"},
+		{youBlock, "youBlock", "39;48;2;31;31;31", "39;48;5;234", "39"},
+		{badgeColor, "badge", "38;2;234;234;234;48;2;46;46;46", "38;5;255;48;5;236", "97;100"},
+		{stateRun, "s.run", "38;2;167;139;250", "38;5;141", "95"},
+		{stateStall, "s.stall", "38;2;253;224;71", "38;5;221", "93"},
+		{stateBad, "s.bad", "38;2;248;113;113", "38;5;203", "91"},
+		{stateDone, "s.done", "38;2;234;234;234", "38;5;255", "97"},
+		{stateMain, "s.main", "38;2;234;234;234", "38;5;255", "97"},
+		{stateYou, "s.you", "38;2;167;139;250", "38;5;141", "95"},
+		{dimColor, "dim", "38;2;142;142;142", "38;5;245", "2"},
+		{dividerColor, "divider", "38;2;46;46;46", "38;5;236", "2"},
+		{selectionColor, "selection", "38;2;167;139;250;48;2;18;18;18", "38;5;141;48;5;233", "95;40"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, mode := range []struct {
@@ -82,13 +87,13 @@ func TestRoleColorSGR(t *testing.T) {
 
 func TestPaintResetsBackgroundAtSectionBoundaries(t *testing.T) {
 	a := style{fg: stateYou, bg: cardColor}
-	b := style{fg: stateYou, bg: youBlock}
+	b := style{fg: stateYou, bg: badgeColor}
 	l := joined(textLine("A", a), textLine("B", b), textLine(" plain", normal))
-	want := "\x1b[38;2;133;183;235;48;2;31;31;37mA\x1b[0m\x1b[38;2;133;183;235;48;2;34;34;42mB\x1b[0m plain"
+	want := "\x1b[38;2;167;139;250;48;2;31;31;31mA\x1b[0m\x1b[38;2;167;139;250;48;2;46;46;46mB\x1b[0m plain"
 	if got := l.paint(Theme{Depth: ColorTrue}); got != want {
 		t.Fatalf("paint = %q, want %q", got, want)
 	}
-	if got := textLine("A", a).paint(Theme{Depth: ColorTrue}); got != "\x1b[38;2;133;183;235;48;2;31;31;37mA\x1b[0m" {
+	if got := textLine("A", a).paint(Theme{Depth: ColorTrue}); got != "\x1b[38;2;167;139;250;48;2;31;31;31mA\x1b[0m" {
 		t.Fatalf("background leaked past section: %q", got)
 	}
 	if got := l.paint(Theme{Plain: true}); got != "AB plain" {
@@ -195,9 +200,9 @@ func TestLegacyStyleSGROrder(t *testing.T) {
 		theme Theme
 		want  string
 	}{
-		{"16", Theme{Depth: Color16}, "\x1b[1;2;7;97;45m"},
-		{"256", Theme{Depth: Color256}, "\x1b[1;2;7;38;5;255;48;5;55m"},
-		{"truecolor", Theme{Depth: ColorTrue}, "\x1b[1;2;7;38;2;238;237;254;48;2;60;52;137m"},
+		{"16", Theme{Depth: Color16}, "\x1b[1;2;7;95;40m"},
+		{"256", Theme{Depth: Color256}, "\x1b[1;2;7;38;5;141;48;5;234m"},
+		{"truecolor", Theme{Depth: ColorTrue}, "\x1b[1;2;7;38;2;167;139;250;48;2;31;31;31m"},
 		{"NO_COLOR", Theme{NoColor: true}, "\x1b[1;2;7m"},
 		{"Plain", Theme{Plain: true}, ""},
 	} {
@@ -206,5 +211,32 @@ func TestLegacyStyleSGROrder(t *testing.T) {
 				t.Fatalf("SGR = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLavenderComposerAndSelection(t *testing.T) {
+	s, u := statsFixture("claude-code"), plainUI()
+	u.Theme = Theme{Depth: ColorTrue}
+	for _, view := range []ViewMode{ViewChat, ViewSplit, ViewOrchestration} {
+		u.View = view
+		f := RenderFrame(s, u, 120, 24)
+		if !strings.HasPrefix(f.Lines[0], "\x1b[38;2;198;198;198;48;2;30;30;30m \x1b[0m\x1b[1;38;2;167;139;250;48;2;30;30;30m"+string(s.ID)) ||
+			!strings.Contains(f.Lines[0], "\x1b[38;2;198;198;198;48;2;30;30;30m"+headerModelLabel(*s.Selection, u.Theme)) {
+			t.Fatalf("%s: session/model colors: %q", view, f.Lines[0])
+		}
+		if f.CursorX != 2 || !strings.Contains(f.Lines[f.CursorY], "\x1b[38;2;167;139;250;48;2;31;31;31m› \x1b[0m\x1b[38;2;142;142;142;48;2;31;31;31mInput or /") {
+			t.Fatalf("%s: empty composer: %q x=%d", view, f.Lines[f.CursorY], f.CursorX)
+		}
+	}
+	u.Input = "/"
+	u.Cursor = 1
+	u.MenuSelection = 0
+	f := RenderFrame(s, u, 120, 24)
+	text := frameText(f)
+	if !strings.Contains(text, "167;139;250;48;2;50;49;53m ▌") || !strings.Contains(text, "245;245;245;48;2;50;49;53m  /stop") || strings.Contains(text, "Input or /") || strings.Contains(text, "253;224;71m─ コマンド") {
+		t.Fatalf("unexpected command menu: %q", text)
+	}
+	if got := (Theme{NoColor: true}).sgr(selectionStyle); got != "\x1b[7m" {
+		t.Fatalf("selection lost in NO_COLOR: %q", got)
 	}
 }

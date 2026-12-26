@@ -222,7 +222,7 @@ func CopyMessagesText(ctx context.Context, r Reader, id session.ID, choices []Me
 }
 
 func copyPicker(choices []MessageChoice) *Picker {
-	p := &Picker{Kind: "copy", Title: "Copy to the clipboard", Hint: "Space 選択　Enter コピー　L 最新の応答をコピー", Messages: choices, Checked: map[int]bool{}, Options: []string{"すべて"}}
+	p := &Picker{Kind: "copy", Title: "クリップボードにコピー", Hint: "Space 選択・解除　L 最新の応答をコピー", Messages: choices, Checked: map[int]bool{}, Options: []string{"会話の発言すべて"}}
 	for _, choice := range choices {
 		p.Options = append(p.Options, fmt.Sprintf("%s  %s", choice.Role, choice.Preview))
 	}

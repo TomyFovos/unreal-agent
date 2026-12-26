@@ -37,11 +37,12 @@ type frame struct {
 	DecisionReasonType string `json:"decision_reason_type"`
 
 	// result
-	IsError    bool     `json:"is_error"`
-	Result     string   `json:"result"`
-	Errors     []string `json:"errors"`
-	StopReason string   `json:"stop_reason"`
-	Usage      *usage   `json:"usage"`
+	IsError    bool           `json:"is_error"`
+	Result     string         `json:"result"`
+	Errors     []string       `json:"errors"`
+	StopReason string         `json:"stop_reason"`
+	Usage      *usage         `json:"usage"`
+	ModelUsage jsontext.Value `json:"modelUsage"`
 
 	// APIError can identify an exhausted quota on assistant and result frames.
 	APIError          jsontext.Value `json:"api_error"`
@@ -55,6 +56,39 @@ type frame struct {
 	ErrorStatus  *int             `json:"error_status"`
 	Error        jsontext.Value   `json:"error"`
 	NoResponse   *noResponseRetry `json:"no_response"`
+}
+
+// Window metadata is optional. A missing or unsupported value must not
+// prevent decoding a successful model response or catalog.
+type windowTokens int64
+
+func (n *windowTokens) UnmarshalJSON(raw []byte) error {
+	var v int64
+	if json.Unmarshal(raw, &v) == nil && v > 0 {
+		*n = windowTokens(v)
+	} else {
+		*n = 0
+	}
+	return nil
+}
+
+// modelUsage includes earlier resumed executions and nested models. Read
+// only window metadata for the actual main model, never its aggregate usage.
+func (f *frame) contextWindow(model string) int64 {
+	if len(f.ModelUsage) == 0 || model == "" || model == "<synthetic>" {
+		return 0
+	}
+	var models map[string]jsontext.Value
+	if json.Unmarshal(f.ModelUsage, &models) != nil {
+		return 0
+	}
+	var row struct {
+		Window windowTokens `json:"contextWindow"`
+	}
+	if data := models[model]; len(data) > 0 && json.Unmarshal(data, &row) == nil {
+		return int64(row.Window)
+	}
+	return 0
 }
 
 type rateLimitInfo struct {

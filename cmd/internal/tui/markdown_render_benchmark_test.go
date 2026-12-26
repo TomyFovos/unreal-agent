@@ -66,7 +66,7 @@ func BenchmarkMarkdownRelayout(b *testing.B) {
 }
 
 func BenchmarkStreamingDraft(b *testing.B) {
-	const width, height = 123, 48 // Chat body width: 120 columns.
+	const width, height = 123, 48 // Wide terminal with a centered Chat column.
 	const tail = "## まとめ\n\n末尾の確認："
 	const suffix = "更新を表示しました。"
 	var draft strings.Builder

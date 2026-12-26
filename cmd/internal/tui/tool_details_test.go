@@ -258,7 +258,7 @@ func TestToolDetailsToggleInRun(t *testing.T) {
 
 func TestHelpListsCtrlOToolDetails(t *testing.T) {
 	help := strings.Join(helpSheet(Theme{}, false).Lines, "\n")
-	if !strings.Contains(help, "^O tool details") {
+	if !strings.Contains(help, "Ctrl+O   ツールの詳細を表示・非表示") {
 		t.Fatalf("help sheet missing Ctrl+O entry: %s", help)
 	}
 }

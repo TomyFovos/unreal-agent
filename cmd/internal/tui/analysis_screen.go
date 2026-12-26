@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/unreallabsai/unreal-agent/harness/analysis"
@@ -14,6 +15,7 @@ import (
 )
 
 type analysisTarget struct {
+	options analysisOptions
 	layers  layerSelection
 	view    string
 	width   int
@@ -21,6 +23,8 @@ type analysisTarget struct {
 }
 
 type analysisScreen struct {
+	bundle  bundleSelector
+	options analysisOptions
 	layers  layerSelection
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -90,7 +94,7 @@ func (p *analysisScreen) request(readReport func(context.Context, time.Time, vie
 	if p.picker != nil || p.view == "" {
 		return
 	}
-	target := analysisTarget{layers: p.layers, view: p.view, width: width, ja: p.ja, raw: p.raw}
+	target := analysisTarget{options: p.options, layers: p.layers, view: p.view, width: width, ja: p.ja, raw: p.raw}
 	if p.rendered != target {
 		p.rendered, p.rows = analysisTarget{}, nil
 	}
@@ -130,6 +134,18 @@ func (p *analysisScreen) request(readReport func(context.Context, time.Time, vie
 		result := analysisUpdate{screen: p, selection: selection, target: target}
 		if read {
 			r, err := readReport(ctx, asOf, v, view)
+			if err == nil && view.View == "Overview" {
+				var live analysis.Dashboard
+				if r.Dashboard != nil {
+					live = *r.Dashboard
+				}
+				live.Slots = liveSlots(s, v.Rows)
+				live.Questions = len(s.Questions)
+				if !s.QuestionsSupported {
+					live.Questions = len(s.Attention)
+				}
+				r.Dashboard = &live
+			}
 			result.err = err
 			if err == nil && ctx.Err() == nil {
 				for _, w := range r.SubscriptionUsage {
@@ -140,7 +156,7 @@ func (p *analysisScreen) request(readReport func(context.Context, time.Time, vie
 				if view.View != "Overview" && view.View != analysis.SubscriptionUsageView {
 					r.SubscriptionUsage = nil
 				}
-				if readUsage != nil && (view.View == "Usage" || view.View == "Agents") {
+				if readUsage != nil && view.View == "Agents" {
 					// A cold ledger can outlast the sheet by seconds. Give a
 					// quick read one frame, otherwise show the available data.
 					done := make(chan *subagent.UsageReport, 1)
@@ -200,11 +216,6 @@ func (p *analysisScreen) accept(result analysisUpdate, now time.Time, width int)
 	if result.selection != p.selection {
 		return
 	}
-	if p.loadingLedger && p.view == "Usage" && p.report == nil && p.offset > 0 && p.rendered == result.target {
-		// Charges are inserted above the token breakdown. Keep the
-		// current line in place if the user already scrolled down.
-		p.offset += max(0, len(result.rows)-len(p.rows))
-	}
 	p.loadingLedger = result.loadingLedger
 	if result.loadingLedger {
 		if result.target.width == width && !p.hasSheet() {
@@ -237,12 +248,12 @@ func (p *analysisScreen) accept(result analysisUpdate, now time.Time, width int)
 		// Layers needs the live report for interval selection. Raw events
 		// can include question text. Neither belongs in the picker cache.
 		if !p.raw && p.view != "Layers" && len(p.rows) <= 512 &&
-			(p.view != "Usage" && p.view != "Agents" || p.report != nil && p.report.Ledger != nil) {
+			(p.view != "Agents" || p.report != nil && p.report.Ledger != nil) {
 			if p.saved == nil {
 				p.saved = make(map[analysisTarget][]line)
 			}
 			for k := range p.saved {
-				if k.width != width {
+				if k.width != width || k.view == result.target.view {
 					delete(p.saved, k)
 				}
 			}
@@ -309,7 +320,7 @@ func renderAnalysisScreen(u UIState, l layout, view ViewMode) Frame {
 	if p.picker != nil {
 		l.text = max(1, l.width-2)
 		picker := *p.picker
-		footer = arrows + labels.tr(" select   Enter open   Esc chat", " 選択   Enter 開く   Esc チャット")
+		picker.keys = labels.tr("Esc close   Enter open", "Esc 閉じる   Enter 開く")
 		if picker.Kind == "analyze" && p.ja {
 			picker.Title = "分析"
 			picker.Options = make([]string, len(p.picker.Options))
@@ -319,8 +330,26 @@ func renderAnalysisScreen(u UIState, l layout, view ViewMode) Frame {
 		}
 		if picker.Kind == "export" {
 			picker.Title = analysisQuestion("Export", p.ja)
-			picker.Hint = labels.tr("metadata/statistics only", "メタデータと統計")
-			footer = labels.tr("Enter export   Esc views", "Enter 書き出す   Esc 一覧")
+			picker.Hint = labels.tr("Metadata and statistics only", "メタデータと統計")
+			picker.keys = labels.tr("Esc back   Enter export", "Esc 戻る   Enter 書き出す")
+			if picker.Selection == 4 {
+				picker.keys = labels.tr("Esc back   Enter next", advanceKeys)
+			}
+			picker.Options = []string{
+				labels.tr("JSON · complete statistics", "JSON  統計の詳細"),
+				labels.tr("Markdown · for reading", "Markdown  閲覧用の要約"),
+				labels.tr("Research JSON · comparison records", "Research JSON  比較用の記録"),
+				labels.tr("CSV · spreadsheet (sum execution rows only)", "CSV  表計算用（集計は execution 行のみ）"),
+				labels.tr("Bundle · scoped comparison ZIP", "分析一式  範囲を指定してZIPに保存"),
+			}
+			picker.Footer = []string{labels.tr("Single files may include identifiers, model names and timestamps.", "単独出力には会話IDや接続先、モデル名、時刻を含む場合があります。")}
+
+		}
+		if picker.Kind == "bundle-scope" {
+			picker.keys = labels.tr("Esc back   Enter next", advanceKeys)
+		}
+		if picker.Kind == "bundle-confirm" {
+			picker.keys = labels.tr("Esc back   Enter save", confirmKeys)
 		}
 		rows, f.PickerOffset = pickerRows(&picker, u, l, max(1, l.height-1))
 	} else {
@@ -328,9 +357,32 @@ func renderAnalysisScreen(u UIState, l layout, view ViewMode) Frame {
 		if p.loadingLedger {
 			heading = labels.tr("Reading usage…  ", "利用量を集計中…  ") + heading
 		}
-		rows = append(rows, textLine(heading, strong))
+		// Session age is live viewer data, not part of the cached charts.
+		titleRow := textLine(heading, strong)
+		if p.view == "Overview" && u.Parent != nil && u.Parent.Elapsed.Known {
+			age := coarseDuration(u.Parent.Elapsed.Value)
+			elapsed := textLine(labels.tr("Session age ", "開始から ")+age, meta)
+			if titleRow.width()+2+elapsed.width() > l.width {
+				titleRow = textLine(analysisViewName(p.view, p.ja), strong)
+			}
+			if titleRow.width()+1+elapsed.width() > l.width {
+				elapsed = textLine(age, meta)
+			}
+			titleRow = joined(titleRow, textLine(strings.Repeat(" ", max(1, l.width-titleRow.width()-elapsed.width())), normal), elapsed)
+		}
+		rows = append(rows, titleRow)
 		title := labels.tr("Analysis", "分析") + u.Theme.symbol(" · ", " / ") + analysisViewName(p.view, p.ja)
 		footer = title + "   " + labels.tr("Esc/Enter views", "Esc/Enter 一覧")
+		switch p.view {
+		case "Context", "Agents":
+			footer = labels.tr("Esc views   [ ] focus   D details", "Esc 一覧   [ ] 対象変更   D 詳細")
+		case "Usage", "Tools", "Errors", analysis.SubscriptionUsageView:
+			footer = labels.tr("Esc views   D details", "Esc 一覧   D 詳細")
+		case "Time":
+			footer = labels.tr("Esc views   [ ] range   I idle   D details", "Esc 一覧   [ ] 期間   I 休止   D 詳細")
+		case "Turns":
+			footer = labels.tr("Esc views   S sort   D details", "Esc 一覧   S 並べ替え   D 詳細")
+		}
 		if p.view == "Layers" {
 			footer = labels.tr("[ ] interval   0 live   G group   W work   Esc views", "[ ] 区間   0 現在   G 構成別   W 仕事   Esc 一覧")
 		}
@@ -342,7 +394,7 @@ func renderAnalysisScreen(u UIState, l layout, view ViewMode) Frame {
 			}
 		}
 		footer += "   " + arrows + "/PgUp/PgDn"
-		if p.rendered.view == p.view && p.rendered.width == l.width && p.rendered.raw == p.raw {
+		if p.rendered.view == p.view && p.rendered.width == l.width && p.rendered.raw == p.raw && p.rendered.options == p.options {
 			f.SheetHeight = max(0, l.height-2)
 			f.SheetOffset = min(p.offset, max(0, len(p.rows)-max(1, f.SheetHeight)))
 			rows = append(rows, p.rows[f.SheetOffset:min(len(p.rows), f.SheetOffset+f.SheetHeight)]...)
@@ -373,6 +425,10 @@ func (p *analysisScreen) key(key Key, frame Frame) (export string, close bool) {
 	if p.picker != nil {
 		switch key.Name {
 		case "escape":
+			if p.picker.back != nil {
+				p.picker = p.picker.back
+				return "", false
+			}
 			if p.picker.Kind != "export" {
 				return "", true
 			}
@@ -387,13 +443,26 @@ func (p *analysisScreen) key(key Key, frame Frame) (export string, close bool) {
 			p.picker.move(max(1, frame.Height-3))
 		case "enter":
 			option := p.picker.Options[p.picker.Selection]
+			switch p.picker.Kind {
+			case "bundle-scope":
+				p.confirmBundle()
+				return "", false
+			case "bundle-confirm":
+				p.bundle.selected = p.bundle.confirmed
+				return "Bundle", false
+			}
 			if p.picker.Kind == "export" {
+				if option == "Bundle" {
+					p.chooseBundle()
+					return "", false
+				}
 				return option, false
 			}
 			if option == "Export" {
-				p.picker = &Picker{Kind: "export", Title: "Export · metadata/statistics only", Options: []string{"JSON", "Markdown", "Research JSON", "CSV"}}
+				p.picker = &Picker{Kind: "export", Title: "Export · metadata/statistics only", Options: []string{"JSON", "Markdown", "Research JSON", "CSV", "Bundle"}}
 			} else {
 				p.clearSheet()
+				p.options = analysisOptions{}
 				p.layers = layerSelection{}
 				p.view, p.picker, p.offset, p.raw = option, nil, 0, false
 			}
@@ -401,6 +470,7 @@ func (p *analysisScreen) key(key Key, frame Frame) (export string, close bool) {
 		return "", false
 	}
 	if key.Name == "escape" || key.Name == "enter" {
+		p.rememberSelection()
 		p.clearSheet()
 		p.picker, p.view = analyzePicker(p.view), ""
 		return "", false
@@ -412,6 +482,32 @@ func (p *analysisScreen) key(key Key, frame Frame) (export string, close bool) {
 		p.clearSheet()
 		p.raw, p.offset = !p.raw, 0
 		return "", false
+	}
+	switch strings.ToLower(key.Text) {
+	case "d":
+		if p.view != "Overview" && p.view != "Layers" {
+			p.options.detail = !p.options.detail
+			p.offset = 0
+		}
+	case "s":
+		if p.view == "Turns" {
+			p.options.sort = (p.options.sort + 1) % 4
+			p.offset = 0
+		}
+	case "i":
+		if p.view == "Time" {
+			p.options.hideIdle = !p.options.hideIdle
+			p.offset = 0
+		}
+	case "[", "]":
+		if p.view == "Context" || p.view == "Agents" || p.view == "Time" {
+			step := 1
+			if key.Text == "[" {
+				step = -1
+			}
+			p.options.focus += step
+			p.offset = 0
+		}
 	}
 	step := max(1, frame.SheetHeight)
 	delta := map[string]int{"up": -1, "down": 1, "pageup": -step, "pagedown": step, "wheelup": -3, "wheeldown": 3}[key.Name]

@@ -39,13 +39,13 @@ func TestAgyCatalogPickerOffersEffortStepForGroupedModel(t *testing.T) {
 
 	p.Selection = 0
 	effort := p.effort(current)
-	if want := []string{"low", "medium", "high", "xhigh"}; effort.Kind != "effort" || effort.Title != "Gemini 4 Neon · Reasoning effort" || !slices.Equal(effort.Options, want) || effort.Selection != 2 || effort.selectedEffort() != llm.ReasoningEffortHigh {
+	if want := []string{"low", "medium", "high", "xhigh"}; effort.Kind != "effort" || effort.Title != "Effort" || !slices.Equal(effort.Options, want) || effort.Selection != 2 || effort.selectedEffort() != llm.ReasoningEffortHigh {
 		t.Fatalf("grouped effort picker = %+v, selected effort %q; want options %q selection 2", effort, effort.selectedEffort(), want)
 	}
 
 	p.Selection = 1
 	effort = p.effort(current)
-	if len(effort.Options) != 1 || !strings.Contains(effort.Options[0], "No effort parameter") || effort.selectedEffort() != "" {
+	if len(effort.Options) != 1 || !strings.Contains(effort.Options[0], "Effort 非対応") || effort.selectedEffort() != "" {
 		t.Fatalf("orchestrator effort picker = %+v, selected effort %q", effort, effort.selectedEffort())
 	}
 }

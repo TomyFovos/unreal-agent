@@ -79,3 +79,14 @@ func TestAnalysisMarkdownEscaping(t *testing.T) {
 		}
 	}
 }
+
+func TestBundleUsesPrivateAnalysisDirectory(t *testing.T) {
+	path, err := Export(t.Context(), filepath.Join(t.TempDir(), "exports"), "Bundle", comparisonFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil || filepath.Ext(path) != ".zip" || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		t.Fatalf("private ZIP: %s %v", path, err)
+	}
+}

@@ -287,9 +287,13 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 			client.Close()
 			return host.Runtime{}, errors.Join(skillErrors...)
 		}
+		owner, owned := host.SessionFromContext(ctx)
 		tools := ToolConfig{SessionID: id, Directory: workspace, Getenv: os.Getenv, CatalogOnly: c.ToolCatalogOnly}
 		if toolResources {
 			tools.Names = []string{tool.BashName, tool.ViewImageName, tool.ClaudeCodeName, tool.CopilotCLIName, tool.AntigravityCLIName}
+			if owned && owner.CanContinuePendingApproval() {
+				tools.Names = append(tools.Names, tool.WithdrawApprovalName)
+			}
 			if len(skills) > 0 {
 				tools.Names = append(tools.Names, tool.SkillUseName)
 			}
@@ -316,7 +320,6 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 			}
 			return errors.Join(e, client.Close())
 		}
-		owner, owned := host.SessionFromContext(ctx)
 		if owned || tools.CatalogOnly {
 			configured.Registry, err = tool.WithExtensions(configured.Registry, contexttools.Extensions(c.Identity.DisallowedTools))
 			if err != nil {

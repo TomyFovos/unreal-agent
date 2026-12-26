@@ -222,8 +222,8 @@ func TestMobilePermissionModePickerDisplayState(t *testing.T) {
 	}
 }
 
-// K10（13.2）: Ask を選ぶと、モードが Ask になり、成功の notice が返る。承認待ちが
-// あれば、拒否され、その操作は走らない（6.4、13.1）。
+// K10（13.2）: Ask の再選択では承認待ちを維持し、実際にモードを
+// 切り替えたときだけ拒否する。どちらでもツールを実行しない。
 func TestMobilePermissionModeK10Ask(t *testing.T) {
 	stage := mobileTestApprovalStageStart(t)
 	view := stage.server.bridge.view(stage.id)
@@ -241,7 +241,26 @@ func TestMobilePermissionModeK10Ask(t *testing.T) {
 		t.Fatalf("notice = %#v, want the info of the Ask change", notice)
 	}
 
-	// 6.4 の3: 通れば成功の notice。切り替えた時点の承認待ちは拒否される（3章）。
+	waiting := inspectInteractive(t, stage.client, session.ID(stage.target.name), func(view host.View) bool {
+		if view.Failure != "" {
+			t.Fatal(view.Failure)
+		}
+		return true
+	})
+	state := waiting.Permissions
+	if state.Mode != permission.Ask || state.Revision != selected.revision || len(state.Pending) != 1 || state.Pending[0].ID != stage.operation {
+		t.Fatalf("reselecting Ask changed the pending approval: %+v", state)
+	}
+	effect := filepath.Join(stage.target.workspace, "mobile-approved.txt")
+	if _, err := os.Stat(effect); !os.IsNotExist(err) {
+		t.Fatalf("reselecting Ask ran the tool: %v", err)
+	}
+
+	_, next := mobileTestPickerTake(t, view, mobilePermissionPicker(t.Context(), view))
+	changed, ok := mobileSetMode(t.Context(), view, permission.ReadOnly, next).(mobileNoticeReply)
+	if !ok || changed.Level != mobileLevelInfo || changed.Retry {
+		t.Fatalf("Read Only = %#v, want a successful mode change", changed)
+	}
 	observed := inspectInteractive(t, stage.client, session.ID(stage.target.name), func(view host.View) bool {
 		if view.Failure != "" {
 			t.Fatal(view.Failure)
@@ -256,8 +275,8 @@ func TestMobilePermissionModeK10Ask(t *testing.T) {
 		}
 		return false
 	})
-	if observed.Permissions.Mode != permission.Ask {
-		t.Errorf("mode = %q, want %q", observed.Permissions.Mode, permission.Ask)
+	if observed.Permissions.Mode != permission.ReadOnly {
+		t.Errorf("mode = %q, want %q", observed.Permissions.Mode, permission.ReadOnly)
 	}
 	var bash []operation.Operation
 	for _, op := range observed.Operations {
@@ -272,7 +291,6 @@ func TestMobilePermissionModeK10Ask(t *testing.T) {
 	if bash[0].Status != operation.StatusCanceled || bash[0].Denial == nil {
 		t.Errorf("the Bash operation = %+v, want canceled with a denial", bash[0])
 	}
-	effect := filepath.Join(stage.target.workspace, "mobile-approved.txt")
 	if _, err := os.Stat(effect); !os.IsNotExist(err) {
 		t.Errorf("the denied tool ran: %v", err)
 	}

@@ -245,3 +245,15 @@ func TestProgressPreservesUTF8AcrossEveryByteBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProgressPreservesReportedWindowWithClockFallback(t *testing.T) {
+	now := time.Unix(10, 0)
+	adapter := &progressAdapter{session: progressSession(), now: func() time.Time { now = now.Add(time.Second); return now },
+		next: modelFunc(func(context.Context, llm.Request, llm.RequestOptions) (llm.Response, error) {
+			return llm.Response{Model: "resolved", Generation: &llm.GenerationStatistics{Model: "resolved", ContextWindow: 500000}, Usage: llm.Usage{InputTokens: 315, OutputTokens: 10}}, nil
+		})}
+	r, err := adapter.Respond(t.Context(), llm.Request{Model: llm.Model{ID: "alias"}}, llm.RequestOptions{})
+	if err != nil || r.Generation == nil || r.Generation.Model != "alias" || r.Generation.ContextWindow != 500000 || !r.Generation.Valid() {
+		t.Fatalf("fallback: %+v, %v", r.Generation, err)
+	}
+}

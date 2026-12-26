@@ -45,6 +45,7 @@ type Config struct {
 	ValidateTemplate  func(Template, Template) error
 	ResolveRuntime    RuntimeResolver
 	Purposes          PurposeSource
+	DescribeProviders func() string
 }
 type job struct {
 	continuation *inbox.Input
@@ -263,8 +264,14 @@ func (m *Manager) run(j *job, p Plan) {
 			} else {
 				status, err = m.spawn(ctx, j, p, &state)
 			}
+		case "providers":
+			if m.config.DescribeProviders == nil {
+				err = &RuntimeError{Code: "providers_unavailable"}
+				break
+			}
+			state.TerminalResult = m.config.DescribeProviders()
 		case "purposes":
-			state.TerminalResult, err = m.config.Purposes.DescribePurposes(ctx, p.ParentID, m.config.Templates)
+			state.TerminalResult, err = m.config.Purposes.InspectPurposes(ctx, p.ParentID, m.config.Templates, p.InspectAll, p.PlannedCount)
 		case "list", "show", "wait":
 			state.TerminalResult, err = m.inspectChildren(ctx, p)
 		case "send":

@@ -23,7 +23,7 @@ import (
 // that the projection or the summary uses changes. TestNodeSummaryVersion
 // records a fingerprint of those types and a digest of a fixed tree's
 // summaries for each version, and fails until both are updated together.
-const summaryVersion = 8
+const summaryVersion = 9
 
 // frozenNode is the report input of a finished child, decoded from the
 // summary beside its archived record instead of replayed from that record.
@@ -55,6 +55,8 @@ type frozenNode struct {
 
 // modelCall is one context request as modelCallUsage counts it.
 type modelCall struct {
+	key   ModelKey
+	read  *int64
 	known bool
 	input *int64
 }
@@ -281,6 +283,8 @@ type eventSummary struct {
 }
 
 type modelCallSummary struct {
+	Key   ModelKey
+	Read  *int64
 	Known bool
 	Input *int64
 }
@@ -403,7 +407,7 @@ func (n *storedTreeNode) summarize(id session.ID, end localfile.ArchivedAnalysis
 		s.Errors = append(s.Errors, eventSummary(e))
 	}
 	for _, request := range a.context.requests {
-		s.Calls = append(s.Calls, modelCallSummary{Known: request.countKnown, Input: request.usage.Input})
+		s.Calls = append(s.Calls, modelCallSummary{Known: request.countKnown, Input: request.usage.Input, Read: request.usage.Read, Key: request.key.ModelKey})
 	}
 	for _, turn := range a.context.invocations {
 		if turn.latest == nil && turn.single == nil {
@@ -484,7 +488,7 @@ func frozenTreeNode(s nodeSummary) *TreeNode {
 		f.errors = append(f.errors, Event(e))
 	}
 	for _, c := range s.Calls {
-		f.calls = append(f.calls, modelCall{c.Known, c.Input})
+		f.calls = append(f.calls, modelCall{known: c.Known, input: c.Input, read: c.Read, key: c.Key})
 	}
 	for i, r := range s.ContextResults {
 		f.contextResults[i] = thawContext(r)

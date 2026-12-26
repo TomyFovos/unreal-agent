@@ -46,8 +46,7 @@ func (f *loginFlow) openCatalog(store ConnectionStore) {
 }
 func (f *loginFlow) beginFetch(store ConnectionStore) (string, error) {
 	if _, ok := store.(modelDirectory); !ok {
-		f.show(loginManual)
-		return "", nil
+		return "", errors.New("この接続ではモデル一覧を取得できません。")
 	}
 	return "fetch", nil
 }
@@ -73,15 +72,15 @@ func (f *loginFlow) acceptCatalog(reply catalogReply) {
 	refresh := m.refresh
 	m.stop()
 	if reply.err != nil || len(reply.ids) == 0 {
-		m.message = "一覧の取得に失敗。R 再試行　または手動で追加"
+		m.message = "モデル一覧を取得できません。R で再試行してください。"
 		if credential.IsCode(reply.err, "api_key_rejected") {
-			m.message = "認証が拒否されました。Esc で戻り、API キーを確認してください"
-			if f.back != nil && !f.newProfile {
-				m.message = "認証が拒否されました。/login で API キーを確認してください"
-			}
+			m.message = "認証が拒否されました。APIキーを確認してください。"
 		}
 		if reply.err == nil {
-			m.message = "一覧が空です。前の一覧を保持しました"
+			m.message = "一覧が空です。"
+			if len(m.fetched) > 0 {
+				m.message = "取得結果が空のため、前回の一覧を表示しています。"
+			}
 		}
 		f.catalogHint()
 		return
@@ -118,7 +117,7 @@ func (f *loginFlow) acceptCatalog(reply catalogReply) {
 			} else {
 				p.Selection = pos
 			}
-		} else if len(previous) > 0 || i != 1 {
+		} else if len(previous) > 0 || i != 0 {
 			// Actions and registered rows follow the candidates. With no
 			// candidates the default refresh row gives way to the first result.
 			p.Selection = len(m.candidates) + i - len(previous)
@@ -135,17 +134,19 @@ func (f *loginFlow) acceptCatalog(reply catalogReply) {
 
 func (f *loginFlow) catalogHint() {
 	m, p := &f.models, f.picker
+	p.keys = confirmKeys
 	switch {
 	case m.cancel != nil:
-		p.Hint = "一覧を取得中…　Esc 中止"
+		p.Hint = "モデル一覧を取得中…"
+		p.keys = "Esc 中止"
 	case m.message != "":
 		p.Hint = m.message
 	case m.reselect && len(m.candidates) > 0:
-		p.Hint = "候補が一覧から消えました。↑↓ または Space で選び直してください"
+		p.Hint = "選択したモデルが一覧から消えました。選び直してください。"
 	case len(m.selected) > 0:
-		p.Hint = fmt.Sprintf("Enter 選択した %d 件を登録　Space 選択・解除", len(m.selected))
+		p.Hint = fmt.Sprintf("%d件を選択中　Space 選択・解除", len(m.selected))
 	default:
-		p.Hint = "Enter 追加　Space 複数選択　R 更新　Esc 戻る"
+		p.Hint = "Space 複数選択"
 	}
 }
 
@@ -177,7 +178,7 @@ func (f *loginFlow) drawCatalog() {
 		m.candidates = append(m.candidates, id)
 	}
 	if !m.when.IsZero() {
-		note := fmt.Sprintf("最終取得 %s　未登録 %d 件", m.when.Local().Format("01/02 15:04"), len(m.candidates))
+		note := fmt.Sprintf("最終取得 %s　未登録 %d件", m.when.Local().Format("01/02 15:04"), len(m.candidates))
 		if !f.newProfile && m.fresh != nil {
 			count := 0
 			for _, id := range m.candidates {
@@ -192,7 +193,7 @@ func (f *loginFlow) drawCatalog() {
 	for _, id := range m.candidates {
 		p.Options = append(p.Options, m.option(id, slices.Contains(m.selected, id)))
 	}
-	p.Options = append(p.Options, "モデル ID を手動で追加", "モデル一覧を更新　R")
+	p.Options = append(p.Options, "R モデル一覧を更新")
 	for _, id := range reg {
 		label := "登録済み　" + SafeText(id)
 		if !m.when.IsZero() && !slices.Contains(m.fetched, id) {
@@ -200,9 +201,7 @@ func (f *loginFlow) drawCatalog() {
 		}
 		p.Options = append(p.Options, label)
 	}
-	if len(m.candidates) == 0 && m.when.IsZero() && m.message == "" {
-		p.Selection = 1
-	}
+
 	f.picker = p
 	f.catalogHint()
 }
@@ -214,7 +213,7 @@ func (f *loginFlow) catalogKey(ctx context.Context, k Key, store ConnectionStore
 	}
 	i := f.picker.Selection
 	n := len(m.candidates)
-	if strings.EqualFold(k.Text, "r") || k.Name == "enter" && i == n+1 {
+	if strings.EqualFold(k.Text, "r") || k.Name == "enter" && i == n {
 		m.refresh = true
 		return f.beginFetch(store)
 	}
@@ -232,10 +231,7 @@ func (f *loginFlow) catalogKey(ctx context.Context, k Key, store ConnectionStore
 	case "end":
 		f.picker.Selection = len(f.picker.Options) - 1
 	case "enter":
-		if i == n {
-			f.show(loginManual)
-			return "", nil
-		}
+
 		if i > n {
 			f.picker.Hint = "登録済みです。/model から使用できます"
 			return "", nil
@@ -300,6 +296,9 @@ func (f *loginFlow) registerModels(ctx context.Context, store ConnectionStore, r
 		return "", err
 	}
 	f.profile.AdditionalModels = slices.Concat(p.AdditionalModels, ids)
+	if f.manual {
+		return "saved", nil
+	}
 	f.models.selected = nil
 	f.models.reselect = false
 	f.models.message = fmt.Sprintf("%d 件を追加しました。使用中のモデルは維持します", len(ids))

@@ -395,3 +395,63 @@ func TestUsageProjectionAllowanceFallbackPreservesForecast(t *testing.T) {
 		t.Fatal("old allowance evidence should only be read once per unchanged prefix")
 	}
 }
+
+func TestUsageReplyIsIndependentOfWorkingStream(t *testing.T) {
+	f := newUsageProjectionFixture(t)
+	const id session.ID = "reply-usage"
+	f.create(id)
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	at := now.Add(-time.Minute)
+	f.append(id, at, sessionstore.ItemHostRecord, sessionstore.HostRecord{
+		Version: 1, Kind: "configuration", Configuration: jsontext.Value(`{"Provider":{"provider":"claude","model":{"id":"working"}}}`),
+	})
+	f.append(id, at, sessionstore.ItemTurn, session.Turn{ID: "working"})
+	f.activity(id, at, llm.ActivityRecord{Kind: "claude_stream", ID: "working/stream/1", Provider: "claude", Model: "working",
+		Reason: `{"event":"message_start"}`, StartedAt: at, RequestUsage: &llm.RequestUsage{Input: new(int64(25))}})
+	reply := func(input inbox.ID, u *llm.Usage) {
+		f.append(id, at, sessionstore.ItemHostRecord, sessionstore.HostRecord{Version: 1, Kind: sessionstore.HostReply,
+			Reply: &sessionstore.Reply{InputID: input, Class: sessionstore.ReplyClassAnswer, Model: "answer", Text: "private", Usage: u}})
+	}
+	u := &llm.Usage{Provider: "opencode-go", InputTokens: 100, CachedInputTokens: 90, OutputTokens: 12, ReasoningTokens: 5,
+		Charge: &llm.Charge{Currency: "USD", Charged: new(0.25)}}
+	reply("q", u)
+	reply("q", u) // replay of the same answer
+	reply("not-measured", nil)
+	before := f.read(id, now, time.Hour)
+	if before.All.Totals.Calls != 2 || before.All.Totals.Input.Value == nil || *before.All.Totals.Input.Value != 125 {
+		t.Fatalf("working stream or reply lost: %+v", before.All)
+	}
+	f.append(id, at, sessionstore.ItemModelResponse, sessionstore.ModelResponse{TurnID: "working", Response: llm.Response{
+		ID: "normal", Provider: "claude", Model: "working", Usage: llm.Usage{InputTokens: 27, OutputTokens: 8},
+	}})
+	reply("older", &llm.Usage{InputTokens: 11, OutputTokens: 3}) // no recorded provider
+	report := f.read(id, now, time.Hour)
+	for _, w := range []usage.Window{report.All, report.Last10m, report.Own.Last60m} {
+		if w.Totals.Calls != 3 || w.Totals.Input.Value == nil || *w.Totals.Input.Value != 138 || w.Totals.Output.Value == nil || *w.Totals.Output.Value != 23 ||
+			w.Totals.CacheRead.Value == nil || *w.Totals.CacheRead.Value != 90 || len(w.Totals.Charges) != 1 || w.Totals.Charges[0].Charged.Value == nil || *w.Totals.Charges[0].Charged.Value != 0.25 {
+			t.Fatalf("bad reply totals %+v", w)
+		}
+		if len(w.ByModel) != 3 || w.ByModel[0].Provider != "" || w.ByModel[0].Model != "answer" ||
+			w.ByModel[1].Provider != "claude" || w.ByModel[1].Calls != 1 || w.ByModel[2].Provider != "opencode-go" || w.ByModel[2].Model != "answer" {
+			t.Fatalf("wrong provider or model attribution %+v", w.ByModel)
+		}
+	}
+	tally, err := f.reader.tally(t.Context(), id, "")
+	f.must(err)
+	if tally.count != 1 || tally.providers["claude"] != 1 || len(tally.providers) != 1 {
+		t.Fatalf("reply changed the working budget: %+v", tally)
+	}
+	// Re-read the same cursor, then force a window replay from the log.
+	if again := f.read(id, now, time.Hour); !reflect.DeepEqual(again, report) {
+		t.Fatal("reply counted again on an unchanged cursor")
+	}
+	if later := f.read(id, now.Add(48*time.Hour), 72*time.Hour); later.All.Totals.Calls != 3 || later.Last10m.Totals.Calls != 0 || later.Recent.Totals.Calls != 3 {
+		t.Fatalf("reply replay changed totals %+v", later.All)
+	}
+	_, _, err = f.store.ReadUsage(t.Context(), id, localfile.UsageCursor{}, nil, func(row localfile.UsageRecord) {
+		if h := row.Host; h != nil && h.Reply != nil && h.Reply.Text != "" {
+			t.Error("reply text entered the usage projection")
+		}
+	})
+	f.must(err)
+}

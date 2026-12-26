@@ -36,8 +36,8 @@ func TestCompatibleAddAndSelectWhileHostRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := launcher{start: f.start, attach: func(ctx context.Context, c *gateway.Client, id session.ID, _ string) error {
-		d, ok := ctx.Value(launcherConnectionKey{}).(connectionDirectory)
-		if !ok || d == "" {
+		d, ok := ctx.Value(launcherConnectionKey{}).(launcherConnections)
+		if !ok || d.connectionDirectory == "" || d.scope.defaultFile == "" {
 			t.Fatal("launch credentials missing")
 		}
 		if err := d.SaveKey(ctx, &profile, credential.NewSecret("sensitive-dummy-key")); err != nil {
@@ -185,6 +185,61 @@ func TestCompatibleBindingAndKeyRotation(t *testing.T) {
 				t.Fatal("key accepted for a changed endpoint")
 			}
 		})
+	}
+}
+
+func TestSubagentProvidersCLI(t *testing.T) {
+	h := prepareAPIChildren(t, true, false)
+	p := provider.Compatible{Name: "Named Chat", BaseURL: h.cfg.Providers["opencode-go"].Provider.Endpoint, Protocol: provider.ChatCompletions, Models: []string{"accounts/team/models/worker-1"}}
+	delete(h.cfg.Providers, "opencode-go")
+	d := connectionDirectory(h.store)
+	const dummy = "private-test-key"
+	if err := d.SaveKey(t.Context(), &p, credential.NewSecret(dummy)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Selection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Providers[s.Provider] = agentrunner.ProviderRuntime{Provider: s}
+	h.start(t)
+	h.designer(t)
+	before := h.mustCLI(t, "", "model", "show")
+	if err := d.AddModels(t.Context(), p, []string{"team/worker-2"}); err != nil {
+		t.Fatal(err)
+	}
+	listing := h.mustCLI(t, "", "providers")
+	for _, want := range []string{p.Name, s.Provider, p.Models[0], "team/worker-2", "--effort"} {
+		if !strings.Contains(listing, want) {
+			t.Errorf("missing %q in provider list", want)
+		}
+	}
+	for _, private := range []string{dummy, p.BaseURL, h.store} {
+		if strings.Contains(listing, private) {
+			t.Fatal("provider list contains connection material")
+		}
+	}
+	if _, err := h.cli(t, "", "providers", "extra"); err == nil {
+		t.Fatal("unexpected providers argument accepted")
+	}
+	// Neither a guessed provider nor an unsupported effort should reach
+	// inference or suggest signing into an unrelated subscription.
+	for _, tc := range []struct{ id, want string }{
+		{"fireworks-ai", "subagent providers"},
+		{s.Provider, "省いて"},
+	} {
+		out, err := h.cli(t, "Check the connection", "start", "--template", "worker-max", "--provider", tc.id, "--model", p.Models[0], "--effort", "max")
+		if err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "codex login") {
+			t.Fatalf("unexpected start guidance for %s: %v %s", tc.id, err, out)
+		}
+	}
+	if after := h.mustCLI(t, "", "model", "show"); after != before {
+		t.Fatal("provider lookup changed the selected roles")
+	}
+	h.server.mu.Lock()
+	defer h.server.mu.Unlock()
+	if len(h.server.models) != 0 || h.codexCalls.Load() != 0 {
+		t.Fatal("provider lookup started inference")
 	}
 }
 

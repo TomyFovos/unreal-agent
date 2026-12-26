@@ -211,7 +211,9 @@ func (n *usageNode) apply(id session.ID, r localfile.UsageRecord, cutoff time.Ti
 		}
 	}
 	if h := r.Host; h != nil {
-		n.ObserveHost(r.At, *h)
+		if n.ObserveHost(r.At, *h) && h.Kind == sessionstore.HostReply && usage.HasChargeValue(h.Reply.Usage.Charge) {
+			n.chargeRevision++
+		}
 		if h.Kind == "configuration" {
 			var lineage struct {
 				ParentID        session.ID

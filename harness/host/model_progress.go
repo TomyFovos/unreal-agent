@@ -12,6 +12,7 @@ type ModelPhase string
 const (
 	ModelRequesting ModelPhase = "requesting"
 	ModelStreaming  ModelPhase = "streaming"
+	ModelRetrying   ModelPhase = "retrying"
 )
 
 func (p *Progress) modelPhase() ModelPhase {
@@ -20,6 +21,9 @@ func (p *Progress) modelPhase() ModelPhase {
 		case "streaming":
 			if p.Text != "" {
 				return ModelStreaming
+			}
+			if p.Attempt > 1 {
+				return ModelRetrying
 			}
 			return ModelRequesting
 		case "completed_response":
@@ -93,7 +97,7 @@ func (s *Session) ChildModelProgress(path []session.ID) ModelProgress {
 	for _, id := range path {
 		progress = progress.Children[id]
 	}
-	if progress.Phase != ModelRequesting && progress.Phase != ModelStreaming {
+	if progress.Phase != ModelRequesting && progress.Phase != ModelStreaming && progress.Phase != ModelRetrying {
 		progress.Phase = ""
 	}
 	return ModelProgress{Phase: progress.Phase, UsageRetryAt: progress.UsageRetryAt}

@@ -14,10 +14,14 @@ import (
 type CallStatus struct {
 	Denial         *permission.Error `json:",omitzero"`
 	Error          string
-	ErrorTruncated bool            `json:",omitzero"`
-	OriginalError  []byte          `json:",omitzero"`
-	WaitingFor     []operation.ID  `json:",omitzero"`
-	AcceptedResult *llm.ToolResult `json:",omitzero"`
+	ErrorTruncated bool           `json:",omitzero"`
+	OriginalError  []byte         `json:",omitzero"`
+	WaitingFor     []operation.ID `json:",omitzero"`
+	// These IDs link a provisional answer and any later withdrawal to
+	// the original operation. Only the live Host can issue a permit.
+	WithdrawnApproval operation.ID    `json:",omitzero"`
+	AwaitingApproval  operation.ID    `json:",omitzero"`
+	AcceptedResult    *llm.ToolResult `json:",omitzero"`
 }
 
 // Context is turn-local and coordinator-owned. Submit allocates an ID and

@@ -33,10 +33,12 @@ type Reader interface {
 	Subscribe(context.Context, session.ID, sessionstore.Sequence, int, int) (host.Subscription, error)
 }
 type Snapshot struct {
-	Replies           host.ReplyMeter
-	Attention         []string
-	HistoryWorkPrefix *host.HistoryWork
-	LastUserAt        time.Time
+	Replies            host.ReplyMeter
+	Attention          []string
+	QuestionsSupported bool
+	Questions          []host.Question
+	HistoryWorkPrefix  *host.HistoryWork
+	LastUserAt         time.Time
 	// Version changes for every local projection update, including permissions,
 	// connection state and progress that need not change the Host revision.
 	Version                 uint64
@@ -59,6 +61,7 @@ type Snapshot struct {
 	Operations              []operation.Operation
 	operationReasons        map[operation.ID]string
 	Progress                *host.Progress
+	replyDraft              *Entry
 	progressUnsafeLinks     bool
 	LastGeneration          *llm.GenerationStatistics
 	SpeedHistory            []llm.GenerationStatistics
@@ -285,6 +288,7 @@ func (m *Model) Snapshot() Snapshot {
 	s.Entries = cloneEntries(s.Entries)
 	s.SubscriptionUsage = s.SubscriptionUsage.Clone()
 	s.Attention = append([]string(nil), s.Attention...)
+	s.Questions = slices.Clone(s.Questions)
 	if s.HistoryWorkPrefix != nil {
 		prefix := *s.HistoryWorkPrefix
 		prefix.Turns = append([]session.TurnID(nil), prefix.Turns...)
@@ -330,6 +334,7 @@ func (m *Model) status(s string, connected bool) {
 	m.state.Connected = connected
 	if !connected {
 		m.state.Progress = nil
+		m.state.replyDraft = nil
 	}
 	m.mu.Unlock()
 }
@@ -363,6 +368,9 @@ func (m *Model) applyView(v host.View, removed []operation.ID) error {
 		m.seenEpoch = 0
 		s.Progress = nil
 		s.Permissions = permission.ModeSnapshot{}
+		if s.QuestionsSupported && !v.QuestionsSupported {
+			s.Questions = nil
+		}
 	}
 	for _, item := range v.History.Items {
 		if item.Sequence <= s.After {
@@ -482,6 +490,9 @@ func (m *Model) applyView(v host.View, removed []operation.ID) error {
 				s.TailBackground = true
 			}
 		}
+		if !v.QuestionsSupported {
+			s.observeLegacyQuestions(sessionstore.Item(item))
+		}
 		newEntries := projectEntries(item, &m.toolScopes)
 		for _, entry := range newEntries {
 			if entry.Role == "you" {
@@ -510,6 +521,11 @@ func (m *Model) applyView(v host.View, removed []operation.ID) error {
 	applyHistoryReceipts(s.Entries, v.HistoryReceipts)
 	if v.Generation != s.Generation || v.Revision >= s.Revision {
 		s.Generation = v.Generation
+		s.QuestionsSupported = v.QuestionsSupported
+		if v.QuestionsSupported {
+			// An empty authoritative list also closes questions.
+			s.Questions = slices.Clone(v.Questions)
+		}
 		s.Revision = v.Revision
 		s.Running = v.Running
 		if v.Permissions.Revision >= s.Permissions.Revision || v.Generation != s.Generation {
@@ -522,6 +538,7 @@ func (m *Model) applyView(v host.View, removed []operation.ID) error {
 			s.ContextPackage = nil
 		}
 		m.setProgress(v.Progress)
+		m.setReplyDraft(v.ReplyDraft)
 		if responseSeen && v.Progress != nil && v.Progress.Done && v.Progress.TurnID == responseTurn {
 			m.completedEpoch = v.Progress.Epoch
 			m.hasCompletedEpoch = true
@@ -567,6 +584,7 @@ func (m *Model) progress(e host.Event) bool {
 	s.Revision = e.Revision
 	s.Version++
 	m.setProgress(e.Progress)
+	m.setReplyDraft(e.ReplyDraft)
 	return true
 }
 

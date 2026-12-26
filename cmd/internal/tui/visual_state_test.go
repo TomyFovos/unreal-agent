@@ -17,14 +17,14 @@ func TestVisualStatePresentation(t *testing.T) {
 		ended             bool
 	}{
 		{stateWorking, "▸", ">", "作業中", stateRun, false},
-		{stateCanceling, "▸", ">", "取消中", stateStall, false},
+		{stateCanceling, "▸", ">", "停止処理中", stateStall, false},
 		{stateApproval, "!", "!", "承認待ち", stateStall, false},
 		{stateCompleted, "✓", "+", "完了", stateDone, true},
 		{stateFailed, "✗", "x", "失敗", stateBad, true},
-		{stateCanceled, "⊘", "-", "取消", dimColor, true},
+		{stateCanceled, "⊘", "-", "キャンセル済み", dimColor, true},
 		{stateEnded, "▪", "#", "終了", dimColor, true},
 		{stateUsageWait, "◌", ".", "利用上限待ち", stateStall, false},
-		{stateUnknown, "?", "?", "不明", stateStall, false},
+		{stateUnknown, "?", "?", "状態不明", stateStall, false},
 	} {
 		for _, theme := range []Theme{{}, {ASCII: true}} {
 			mark, word, style := tc.state.presentation(theme)

@@ -68,10 +68,17 @@ func backgroundTurn(s Snapshot) bool {
 	return s.TailBackground
 }
 
-func workingChildren(s Snapshot, u UIState) int {
+func workingChildren(s Snapshot, u UIState) int { return countChildren(s, u, false) }
+
+// A stopping agent occupies a slot until its operation ends. It still
+// belongs in the terminal title but has its own status in the Chat dock.
+func countChildren(s Snapshot, u UIState, includeStopping bool) int {
 	n := 0
 	for _, r := range children(u, s) {
-		if state := childVisualState(r, s); state == stateWorking || state == stateCanceling {
+		if !includeStopping && (r.Failure != "" || r.Problem != "") {
+			continue
+		}
+		if state := childVisualState(r, s); state == stateWorking || includeStopping && (state == stateCanceling || state == stateApproval) {
 			n++
 		}
 	}
@@ -79,8 +86,13 @@ func workingChildren(s Snapshot, u UIState) int {
 }
 
 func backgroundActive(s Snapshot, u UIState) bool {
-	return s.Connected && s.Running && runtime(s) != "failed" &&
-		(backgroundTurn(s) && mainBusy(s) || !mainBusy(s) && workingChildren(s, u) > 0)
+	if runtime(s) != "running" || s.Progress != nil && (s.Progress.Mode == "compacting" || modelWaitText(s.Progress) != "") {
+		return false
+	}
+	if mainBusy(s) {
+		return backgroundTurn(s)
+	}
+	return workingChildren(s, u) != 0
 }
 
 // runningToolsPhase names the CLI's own running tools for the pulse and the
@@ -101,7 +113,8 @@ func runningToolsPhase(names []string) (string, bool) {
 }
 
 func pulse(s Snapshot, u UIState, l layout) line {
-	if !s.Connected || !s.Running || runtime(s) == "failed" {
+	// Background work is represented by the Chat header or the work pane.
+	if runtime(s) != "running" || backgroundActive(s, u) {
 		return nil
 	}
 	if text := modelWaitText(s.Progress); text != "" {
@@ -163,9 +176,6 @@ func pulse(s Snapshot, u UIState, l layout) line {
 		} else if s.WaitingForModel {
 			phase = "考え中"
 		}
-	}
-	if backgroundActive(s, u) && (s.Progress == nil || s.Progress.Mode != "compacting") {
-		phase = backgroundLabel(workingChildren(s, u))
 	}
 	if phase == "" {
 		return nil

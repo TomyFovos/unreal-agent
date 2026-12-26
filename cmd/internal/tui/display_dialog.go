@@ -14,7 +14,7 @@ import (
 )
 
 // Display choices come from the same catalog as /model. Opening /display
-// does not fetch catalogs. API-backed lists are read only when selected.
+// does not fetch catalogs. Fetch missing catalogs only on the model names page.
 type displayUpdate struct {
 	owner     *displayDialog
 	providers []modelcatalog.Provider
@@ -26,7 +26,6 @@ type displayUpdate struct {
 type displayChoice struct {
 	id, label string
 	providers []string
-	fetch     bool
 }
 
 type displayDialog struct {
@@ -96,36 +95,37 @@ func (e *displayDialog) load(id string) {
 
 func (e *displayDialog) accept(u displayUpdate) {
 	delete(e.pending, u.requested)
-	// A delayed failure from a different service must not cover the current page.
-	selected := e.picker.Selection
-	focused := e.page == "names" && selected < len(e.choices) && e.choices[selected].fetch && e.choices[selected].id == u.requested
-	if u.err != nil {
-		if focused {
-			e.message = "この接続先の一覧を取得できませんでした。Enter で再試行"
-		} else if u.requested == "" && (e.page == "names" || e.page == "marks") {
+	if u.err != nil || u.requested != "" && len(u.catalog.Models) == 0 {
+		if u.requested == "" && (e.page == "names" || e.page == "marks") {
 			e.message = "一覧を取得できませんでした。Esc で戻って再度お試しください"
+		} else if e.page == "names" {
+			e.message = "一部の接続先を取得できませんでした。開き直すと再試行します。"
 		}
 	} else if u.requested == "" {
-		e.loaded = true
 		e.providers = slices.Clone(u.providers)
-	} else if len(u.catalog.Models) == 0 {
-		if focused {
-			e.message = "この接続先のモデル一覧は取得できませんでした"
-		}
+		e.loaded = true
+		e.loadMissingCatalogs()
 	} else {
 		for i, p := range e.providers {
 			if p.ID == u.requested {
 				e.providers[i].Catalog = u.catalog
 			}
 		}
-		// Focus the first model from the chosen service. If the user moved
-		// while waiting, keep their current selection.
-		if focused {
-			e.choices[selected] = displayChoice{id: u.catalog.Models[0].ID}
-		}
+
 	}
 	if e.page == "names" || e.page == "marks" {
 		e.draw()
+	}
+}
+
+func (e *displayDialog) loadMissingCatalogs() {
+	if e.page != "names" || e.config.ProviderCatalog == nil {
+		return
+	}
+	for _, b := range e.providers {
+		if b.ID != "" && b.Availability == "available" && len(b.Catalog.Models) == 0 {
+			e.load(b.ID)
+		}
 	}
 }
 
@@ -133,7 +133,7 @@ func (e *displayDialog) accept(u displayUpdate) {
 // they can be removed, and disclose all known providers sharing the ID.
 func (e *displayDialog) targets() []displayChoice {
 	marks := e.page == "marks"
-	var choices, fetch []displayChoice
+	var choices []displayChoice
 	ids := map[string]int{}
 	labels := map[string]string{}
 	for _, b := range e.providers {
@@ -142,6 +142,9 @@ func (e *displayDialog) targets() []displayChoice {
 	add := func(id, label, provider string) {
 		if id == "" || id == "login-required" {
 			return
+		}
+		if !marks {
+			id = modelDisplayID(id)
 		}
 		i, ok := ids[id]
 		if !ok {
@@ -174,9 +177,7 @@ func (e *displayDialog) targets() []displayChoice {
 		for _, m := range b.Catalog.Models {
 			add(m.ID, m.Name, label)
 		}
-		if b.ID != "" && len(b.Catalog.Models) == 0 && b.Availability == "available" && e.config.ProviderCatalog != nil {
-			fetch = append(fetch, displayChoice{id: b.ID, label: label, fetch: true})
-		}
+
 	}
 	saved := e.state.config.ModelNames
 	if marks {
@@ -185,7 +186,7 @@ func (e *displayDialog) targets() []displayChoice {
 	for _, id := range slices.Sorted(maps.Keys(saved)) {
 		add(id, id, "")
 	}
-	return append(choices, fetch...)
+	return choices
 }
 
 func (e *displayDialog) current(id string) string {
@@ -209,21 +210,13 @@ func (e *displayDialog) drawTargets() {
 	}
 	e.choices = e.targets()
 	for j, row := range e.choices {
-		if row.id == selected.id && row.fetch == selected.fetch {
+		if row.id == selected.id {
 			p.Selection = j
 		}
 		label := row.label
-		if row.fetch {
-			if e.pending[row.id] {
-				label += "　·　取得中…"
-			} else {
-				label += "　·　モデル一覧を開く"
-			}
-		} else {
-			label += "　→　" + firstNonEmpty(e.current(row.id), "標準")
-			if len(row.providers) != 0 {
-				label += "　·　" + strings.Join(row.providers, "、")
-			}
+		label += "　→　" + firstNonEmpty(e.current(row.id), "標準")
+		if len(row.providers) > 0 {
+			label += "　·　" + strings.Join(row.providers, "、")
 		}
 		p.Options = append(p.Options, SafeText(label))
 	}
@@ -234,12 +227,14 @@ func (e *displayDialog) drawTargets() {
 func (e *displayDialog) targetHint() {
 	p := e.picker
 	p.Hint = ""
-	if e.pending[""] {
+	if e.pending[""] || len(p.Options) == 0 && len(e.pending) > 0 {
 		p.Hint = "モデルと接続先を読み込んでいます"
 	} else if len(p.Options) == 0 {
-		p.Hint = "表示できる項目がありません。/login で接続を追加してください"
-	} else if selected := e.choices[p.Selection]; !selected.fetch && e.page == "names" {
-		p.Hint = SafeText(selected.id + "　·　同じモデル ID で共通")
+		if e.message == "" {
+			p.Hint = "表示できる項目がありません。/login で接続を追加してください"
+		}
+	} else if selected := e.choices[p.Selection]; e.page == "names" {
+		p.Hint = SafeText(selected.id)
 	}
 }
 
@@ -249,10 +244,22 @@ func (e *displayDialog) draw() {
 	switch e.page {
 	case "menu":
 		p.Title = "表示設定"
-		p.Options = []string{"モデルの表示名", "接続先の印", "分割レイアウト", "現在の設定（詳細）"}
+		visibility := "表示"
+		if e.state.config.HideWorkHistory {
+			visibility = "非表示"
+		}
+		p.Options = []string{"モデルの表示名", "接続先の印", "分割レイアウト", "チャットの作業履歴　" + visibility, "現在の設定（詳細）"}
 		if e.state.invalid != "" {
 			p.Hint = "設定を読み込めません。詳細で保存先を確認してください"
 		}
+	case "work-history":
+		p.Title = "チャットの作業履歴"
+		p.Options = []string{"表示", "非表示"}
+		p.applied = 1
+		if e.state.config.HideWorkHistory {
+			p.applied = 2
+		}
+		p.Footer = []string{"作業行をクリック、または Ctrl+G で個別に開閉できます"}
 	case "details":
 		p.Title = "現在の設定（詳細）"
 		for _, line := range e.state.lines(e.config.DisplayFile, e.width) {
@@ -282,6 +289,16 @@ func (e *displayDialog) draw() {
 		}
 	case "layout", "columns", "reset":
 		e.drawLayout()
+	}
+	switch e.page {
+	case "menu":
+		p.keys = topKeys
+	case "name", "mark", "reset", "columns", "work-history":
+		p.keys = confirmKeys
+	case "details":
+		p.keys = "Esc 戻る   Enter 戻る"
+	default:
+		p.keys = advanceKeys
 	}
 	if e.message != "" {
 		p.Instructions = []string{e.message}
@@ -323,14 +340,14 @@ func (e *displayDialog) saved(err error) {
 	if err != nil {
 		e.message = "保存できませんでした。詳細で保存先を確認してください"
 		if e.state.invalid == "" {
-			e.message = "今回だけ反映しました。保存先を確認してください"
+			e.message = "保存できなかったため、今回だけ反映しました。"
 		}
 		return
 	}
 	e.back()
 	e.message = "保存しました"
 	if e.config.DisplayFile == "" {
-		e.message = "保存先がないため今回だけ反映しました"
+		e.message = "保存できなかったため、今回だけ反映しました。"
 	}
 }
 
@@ -351,9 +368,23 @@ func (e *displayDialog) choose() {
 	switch e.page {
 	case "menu":
 		e.show(displayPages[i], 0)
+		if e.page == "work-history" && e.state.config.HideWorkHistory {
+			e.picker.Selection = 1
+		}
 		if i < 2 && !e.loaded && (e.config.ProviderCatalogs != nil || e.config.ModelCatalog != nil) {
 			e.load("")
+		} else {
+			e.loadMissingCatalogs()
 		}
+	case "work-history":
+		next := e.state.config
+		if next.HideWorkHistory == (i == 1) {
+			e.back()
+			return
+		}
+		next.HideWorkHistory = i == 1
+		_, err := e.state.persistSplitConfig(e.config.DisplayFile, next)
+		e.saved(err)
 	case "details":
 		e.back()
 	case "names", "marks":
@@ -361,10 +392,7 @@ func (e *displayDialog) choose() {
 			return
 		}
 		row := e.choices[i]
-		if row.fetch {
-			e.load(row.id)
-			return
-		}
+
 		e.target, e.index = row, i
 		e.show(strings.TrimSuffix(e.page, "s"), 0)
 		e.edit(e.current(row.id))
@@ -453,7 +481,7 @@ func (e *displayDialog) key(k Key, width int, split bool, height int) bool {
 	return false
 }
 
-var displayPages = []string{"names", "marks", "layout", "details"}
+var displayPages = []string{"names", "marks", "layout", "work-history", "details"}
 var displayParts = []string{"chat", "gap", "work"}
 var displayPartNames = []string{"会話", "間隔", "作業欄"}
 
@@ -535,7 +563,7 @@ func (e *displayDialog) drawLayout() {
 			p.Options = append(p.Options, fmt.Sprintf("%s　%d 列%s", name, []int{chat, gap, work}[i], mode))
 		}
 		p.Options = append(p.Options, "全体を標準に戻す")
-		p.Hint = "←→ 幅を調整　Enter 数値・自動・標準"
+		p.Hint = "←→ 幅を調整　数値・自動・標準"
 	case "columns":
 		p.Title += "　·　" + displayPartNames[e.index]
 		p.Options = []string{"列数を指定して保存", "自動調整にする", "指定した列数を解除"}

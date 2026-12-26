@@ -67,10 +67,13 @@ type bodyCache struct {
 }
 
 type regionLineKey struct {
-	projection projectionKey
-	width      int
-	theme      Theme
-	clock      frameClock
+	alias, mark string
+	badge       string
+	projection  projectionKey
+	view        ViewMode
+	width       int
+	theme       Theme
+	clock       frameClock
 }
 type cachedRegionLine struct {
 	key   regionLineKey
@@ -78,14 +81,27 @@ type cachedRegionLine struct {
 	valid bool
 }
 type cachedAttention struct {
-	key      regionLineKey
-	approval bool
-	rows     []line
-	valid    bool
+	review, question bool
+	key              regionLineKey
+	approval         bool
+	rows             []line
+	valid            bool
 }
 
 func (c *bodyCache) header(s Snapshot, u UIState, l layout) line {
-	k := regionLineKey{projection: renderProjection(s, u), width: l.width, theme: u.Theme, clock: renderClock(u)}
+	k := regionLineKey{projection: renderProjection(s, u), width: l.width, theme: u.Theme, view: u.View.effective(l.width + 1)}
+	if u.Review != nil {
+		k.badge = u.Review.Badge
+	}
+	if s.Selection != nil {
+		k.alias = modelAlias(u.displayNames, s.Selection.Model)
+		k.mark = u.displayRouteMarks[s.Selection.Provider]
+	}
+	// A normal header has no clock. Only connection transitions and
+	// compaction animate independently of the session snapshot.
+	if !s.Connected || s.Progress != nil && s.Progress.Mode == "compacting" {
+		k.clock = renderClock(u)
+	}
 	if !c.headerLine.valid || !k.projection.reusable() || c.headerLine.key != k {
 		c.headerLine = cachedRegionLine{key: k, value: header(s, u, l), valid: true}
 	}
@@ -103,8 +119,9 @@ func (c *bodyCache) statistics(s Snapshot, u UIState, l layout) line {
 func (c *bodyCache) attentionRows(s Snapshot, u UIState, l layout) []line {
 	k := regionLineKey{projection: renderProjection(s, u), width: l.width, theme: u.Theme}
 	approval := u.Picker != nil && (u.Picker.Kind == "permissions" || u.Picker.Kind == "permission-once")
-	if !c.attention.valid || !k.projection.reusable() || c.attention.key != k || c.attention.approval != approval {
-		c.attention = cachedAttention{key: k, approval: approval, rows: attentionBand(s, u, l), valid: true}
+	review := u.Review != nil
+	if !c.attention.valid || !k.projection.reusable() || c.attention.key != k || c.attention.approval != approval || c.attention.review != review || c.attention.question != s.QuestionsSupported {
+		c.attention = cachedAttention{key: k, approval: approval, review: review, question: s.QuestionsSupported, rows: attentionBand(s, u, l), valid: true}
 	}
 	return c.attention.rows
 }
@@ -120,10 +137,10 @@ type cachedCardRows struct {
 }
 
 func cardRows(c workCard, width int, u UIState, alternate bool) []line {
-	if c.main && (strings.HasPrefix(c.now, "待機中（子 ") || strings.HasPrefix(c.now, "会話を圧縮中")) {
+	if c.face == 0 && c.main && ((u.View == ViewSplit && c.foreground) || strings.HasPrefix(c.now, "会話を圧縮中")) {
 		c.now = u.Theme.spinner(u.Now.UnixMilli()) + " " + c.now
 	}
-	if c.modelPhase != "" {
+	if c.face == 0 && c.modelPhase != "" {
 		phase := "考え中"
 		if c.modelPhase == host.ModelStreaming {
 			phase = "生成中"
@@ -261,8 +278,11 @@ type conversationCache struct {
 	transcript  *transcriptPage
 	loading     bool
 	details     bool
+	hiddenWork  bool
+	opened      *workDisclosure
 	second      int64
 	reportMarks map[session.ID]string
+	workTitles  map[session.ID]string
 	rows        []displayRow
 	valid       bool
 	patches     []chipPatch
@@ -270,10 +290,11 @@ type conversationCache struct {
 }
 
 type chipPatch struct {
-	timed      bool
-	start, end int
-	entry      Entry
-	rangeIndex int
+	workDetails bool
+	timed       bool
+	start, end  int
+	entry       Entry
+	rangeIndex  int
 }
 
 type chipKey struct {
@@ -351,7 +372,9 @@ func (c *bodyCache) refreshChips(s Snapshot, u UIState, l layout, viewerChanged 
 		if !viewerChanged && !p.timed {
 			continue
 		}
-		chips, timed := c.chipRows(p.entry, s, u, l)
+		chipUI := u
+		chipUI.ToolDetails = u.ToolDetails || p.workDetails
+		chips, timed := c.chipRows(p.entry, s, chipUI, l)
 		p.timed = timed
 		if delta := len(chips) - (p.end - p.start); delta != 0 {
 			v.rows = slices.Replace(v.rows, p.start, p.end, make([]displayRow, len(chips))...)
@@ -380,7 +403,10 @@ func (c *bodyCache) conversationRows(s Snapshot, u UIState, l layout) []displayR
 	viewerChanged := k.viewer != v.key.viewer
 	if v.valid && k.reusable() && v.key.reusable() && v.key.sameRoot(k) &&
 		v.width == l.text && v.theme == u.Theme && v.transcript == u.Transcript &&
-		v.loading == u.HistoryLoading && v.details == u.ToolDetails && (!viewerChanged || v.reportsMatch(s, u)) {
+		v.loading == u.HistoryLoading && !v.workChanged(u) && (!viewerChanged || v.reportsMatch(s, u)) {
+		if viewerChanged && len(v.workTitles) > 0 {
+			v.refreshWorkTitles(s, u, l)
+		}
 		if viewerChanged || v.second != second {
 			c.refreshChips(s, u, l, viewerChanged)
 			v.key, v.second = k, second
@@ -389,7 +415,7 @@ func (c *bodyCache) conversationRows(s Snapshot, u UIState, l layout) []displayR
 	}
 	c.begin(l.text, u.Theme.ASCII)
 	defer c.end()
-	next := conversationCache{key: k, width: l.text, theme: u.Theme, transcript: u.Transcript, loading: u.HistoryLoading, details: u.ToolDetails, second: second, valid: true}
+	next := conversationCache{key: k, width: l.text, theme: u.Theme, transcript: u.Transcript, loading: u.HistoryLoading, details: u.ToolDetails, hiddenWork: u.splitConfig.HideWorkHistory, opened: u.opened, second: second, valid: true}
 	u.collect = &next
 	next.rows = conversation(s, u, l)
 	*v = next
@@ -409,7 +435,7 @@ type frameCache struct {
 // Only the composer changes during ordinary typing. Other editor modes use
 // the normal layout, whose content regions are cached independently.
 func composerCacheUI(u UIState) (UIState, bool) {
-	if u.Picker != nil || u.Sheet != nil || u.Transcript != nil || len(u.MenuOptions) != 0 || strings.HasPrefix(u.Input, "/") {
+	if u.cardUI.selected != "" || u.Review != nil && u.Review.Open || u.Picker != nil || u.Sheet != nil || u.Transcript != nil || len(u.MenuOptions) != 0 || strings.HasPrefix(u.Input, "/") {
 		return UIState{}, false
 	}
 	u.Input, u.Cursor, u.Now = "", 0, time.Time{}
@@ -435,9 +461,6 @@ func (c *bodyCache) inputFrame(s Snapshot, u UIState, width, height int) (Frame,
 		return Frame{}, false
 	}
 	l := makeLayout(width, height)
-	if u.View.effective(width) == ViewSplit {
-		l = applySplitWidths(l, u.splitConfig)
-	}
 	if height < 16 {
 		return Frame{}, false
 	}
@@ -456,6 +479,11 @@ func (c *bodyCache) inputFrame(s Snapshot, u UIState, width, height int) (Frame,
 
 func (c *bodyCache) rememberFrame(s Snapshot, u UIState, width, height int, f Frame, start, inputRows, overflow int) {
 	ui, ok := composerCacheUI(u)
+	// Remember the displayed text, not the caller's mutable review pointer.
+	// A changed count must invalidate both the header and its click target.
+	if ok && ui.Review != nil && ui.Review != emptyReview {
+		ui.Review = &reviewView{Badge: ui.Review.Badge}
+	}
 	c.rendered = frameCache{key: renderProjection(s, u), ui: ui, width: width, height: height, clock: renderClock(u), frame: f, inputStart: start, inputRows: inputRows, overflow: overflow, valid: ok && height >= 16}
 }
 

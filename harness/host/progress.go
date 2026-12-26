@@ -77,8 +77,8 @@ type progressAdapter struct {
 func (a *progressAdapter) RequiresFullToolBatch() bool { return llm.RequiresToolBatch(a.next) }
 
 // Reply passes the forked call through with the Session's current
-// conversation state filled in: it is not a canonical turn, so it publishes
-// no progress and records no conversation state.
+// conversation state filled in. A separately identified draft is ephemeral
+// and never replaces the working turn, its statistics or tool state.
 func (a *progressAdapter) Reply(ctx context.Context, req llm.ReplyRequest) (llm.ReplyResult, error) {
 	s := a.session
 	s.mu.Lock()
@@ -89,7 +89,18 @@ func (a *progressAdapter) Reply(ctx context.Context, req llm.ReplyRequest) (llm.
 	req.Options.ConversationTokens, req.Options.ConversationBindings = s.conversationStateLocked()
 	s.mu.Unlock()
 	if replier, ok := a.next.(llm.Replier); ok {
-		return replier.Reply(ctx, req)
+		if req.InputID == "" {
+			return replier.Reply(ctx, req)
+		}
+		stream := &replyStream{session: s, inputID: req.InputID}
+		req.Progress = func(p llm.Progress) { stream.update(ctx, p) }
+		result, err := replier.Reply(ctx, req)
+		// Keep a completed answer on screen until its record takes over.
+		// A failure, retry or a different classification must leave no draft.
+		if err != nil || ctx.Err() != nil || replyBody(result.Text) == "" {
+			stream.clear()
+		}
+		return result, err
 	}
 	return llm.ReplyResult{}, errors.ErrUnsupported
 }
@@ -160,6 +171,10 @@ func (a *progressAdapter) Respond(ctx context.Context, r llm.Request, o llm.Requ
 			return &copy
 		}
 		stats := &llm.GenerationStatistics{Model: r.Model.ID, Tokens: llm.ReportedTokens(response.Usage), DurationMicros: now().Sub(started).Microseconds(), Source: "client_clock"}
+		if g := response.Generation; g != nil && g.ContextWindow > 0 {
+			// No stream timing was available, but the model reported its window.
+			stats.ContextWindow = g.ContextWindow
+		}
 		if !stats.Valid() {
 			return nil // zero/unmeasurable duration is unknown, not invented timing
 		}

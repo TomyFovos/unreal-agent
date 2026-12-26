@@ -140,10 +140,13 @@ func TestLivePhase4ThemeModesAndInjection(t *testing.T) {
 		text := frameText(f)
 		for _, match := range sgrRE.FindAllStringSubmatch(text, -1) {
 			for _, code := range strings.Split(match[1], ";") {
-				if theme.NoColor && code != "0" && code != "1" && code != "2" && code != "7" {
-					t.Fatal("NO_COLOR emitted color")
-				}
-				if code != "0" && code != "1" && code != "2" && code != "7" && code != "31" && code != "32" && code != "33" && code != "35" && code != "36" && code != "39" && code != "97" && code != "100" && code != "30" && code != "42" && code != "45" {
+				switch code {
+				case "0", "1", "2", "7":
+				case "36", "37", "39", "40", "91", "93", "95", "97", "100":
+					if theme.NoColor {
+						t.Fatalf("NO_COLOR emitted color %s", code)
+					}
+				default:
 					t.Fatalf("unsupported SGR: %s", code)
 				}
 			}
@@ -248,14 +251,14 @@ func TestLiveHeaderUnknownPartialAndAnimationBudget(t *testing.T) {
 	s, u := idleSnapshot(), plainUI()
 	u.Parent = &viewer.Row{Elapsed: viewer.Duration{Known: true, Value: 42 * time.Second}, Usage: viewer.Usage{Known: true, Partial: true, Input: 2000, Output: 30}}
 	f := RenderFrame(s, u, 80, 24)
-	if !strings.Contains(f.Lines[0], "42s") || strings.Contains(f.Lines[0], "~") || strings.Contains(f.Lines[len(f.Lines)-1], "累計") || !strings.Contains(f.Lines[len(f.Lines)-1], "コンテキスト —") {
-		t.Fatal("known/partial metrics lost")
+	if strings.Contains(f.Lines[0], "42s") || !strings.Contains(f.Lines[0], "入力待ち") || strings.Contains(f.Lines[0], "~") || strings.Contains(f.Lines[len(f.Lines)-1], "累計") || !strings.HasSuffix(strings.TrimSpace(f.Lines[len(f.Lines)-1]), " —") {
+		t.Fatal("session age leaked into header or partial metrics lost")
 	}
 	s.Connected = false
 	s.Status = "disconnected"
 	s.OfflineSince = time.Unix(90, 0)
 	f = RenderFrame(s, u, 80, 24)
-	if strings.Contains(f.Lines[0], "42s") || !strings.Contains(f.Lines[0], "切断") || strings.Contains(f.Lines[len(f.Lines)-1], "累計") || !strings.Contains(f.Lines[len(f.Lines)-1], "コンテキスト —") {
+	if strings.Contains(f.Lines[0], "42s") || !strings.Contains(f.Lines[0], "切断") || strings.Contains(f.Lines[len(f.Lines)-1], "累計") || !strings.HasSuffix(strings.TrimSpace(f.Lines[len(f.Lines)-1]), " —") {
 		t.Fatal("offline metrics stale/unknown")
 	}
 	u.Busy = true
@@ -316,7 +319,7 @@ func TestLivePhase3ChildLanesRailFocusAndResponsiveBounds(t *testing.T) {
 				t.Fatal("child zero noise")
 			}
 			if n > 0 && size[0] >= 120 {
-				if strings.Count(text, "◆ メイン") != 1 {
+				if strings.Count(text, "メイン") != 1 || !strings.Contains(text, "Task 0") {
 					t.Fatal("rail absent")
 				}
 				for _, id := range []string{"child-0000", "child-0001"} {
@@ -325,11 +328,8 @@ func TestLivePhase3ChildLanesRailFocusAndResponsiveBounds(t *testing.T) {
 					}
 				}
 			}
-			if n == 1 && size[0] == 80 && !strings.Contains(text, "子  [A]▸") {
-				t.Fatal("single child lane: " + text)
-			}
-			if n == 9 && size[0] == 80 && (!strings.Contains(text, "作業中 9") || !strings.Contains(text, "[I]▸")) {
-				t.Fatal("hidden child counts: " + text)
+			if n > 0 && size[0] < 120 && (!strings.Contains(f.Lines[0], fmt.Sprintf("裏で作業中 子%d", n)) || strings.Contains(text, "子  [A]")) {
+				t.Fatal("narrow Chat activity must appear once in the header: " + text)
 			}
 		}
 	}
@@ -342,7 +342,7 @@ func TestLivePhase3ChildLanesRailFocusAndResponsiveBounds(t *testing.T) {
 		f := RenderFrame(s, u, w, 30)
 		bounds(t, f, w, 30)
 		text := frameText(f)
-		if !strings.Contains(text, "›") || !strings.Contains(text, "edit render.go") || !strings.Contains(text, "send to codex-work-1") {
+		if !strings.Contains(text, "›") || !strings.Contains(text, "edit render.go") || strings.Contains(text, "send to ") || strings.Contains(text, "送信先") {
 			t.Fatalf("focus lost w%d: %s", w, text)
 		}
 		if u.Viewer.Selected != "child-0001" {
@@ -539,7 +539,7 @@ func TestLivePhase2ToolsStayAtStepAndCollapseOnlyCompleted(t *testing.T) {
 	op.Status = operation.StatusCanceled
 	s := m.Snapshot()
 	s.Operations[3] = op
-	if !strings.Contains(frameText(RenderFrame(s, plainUI(), 80, 30)), "取消") {
+	if !strings.Contains(frameText(RenderFrame(s, plainUI(), 80, 30)), "キャンセル済み") {
 		t.Fatal("canceled hidden")
 	}
 }
@@ -570,7 +570,7 @@ func TestLivePhase1IdleResponsiveAndResize(t *testing.T) {
 		}
 	}
 	f := RenderFrame(s, u, 80, 24)
-	if len(f.Lines) != 24 || f.ConversationHeight < 15 || f.Lines[1] != "" || f.Lines[21] != strings.Repeat("─", 79) || strings.Contains(f.Lines[20], "^D detach") || !strings.Contains(f.Lines[22], "› Ask, or type / for commands") {
+	if len(f.Lines) != 24 || f.ConversationHeight < 15 || f.Lines[1] != "" || strings.TrimSpace(f.Lines[21]) != "" || strings.Contains(f.Lines[20], "^D detach") || !strings.Contains(f.Lines[22], "› Input or /") {
 		t.Fatalf("idle layout: %#v", f)
 	}
 	for _, word := range []string{"child", "/login", "help", "考え中", "生成中"} {

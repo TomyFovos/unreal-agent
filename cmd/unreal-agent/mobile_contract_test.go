@@ -1104,3 +1104,15 @@ func TestMobileSubscriptionUsageFields(t *testing.T) {
 		}
 	})
 }
+
+func TestMobileReportedContext(t *testing.T) {
+	s := tui.Snapshot{Selection: &sessionstore.RuntimeSelection{Model: "opus"}, LastGeneration: &llm.GenerationStatistics{Model: "opus", ContextKnown: true, ContextTokens: 235533, ContextWindow: 1_000_000}}
+	stats := mobileStatusStatsData(s, mobileLiveState{}, time.Time{})
+	if stats == nil || stats.ContextInput == nil || *stats.ContextInput != 235533 || stats.ContextWindow != 1_000_000 {
+		t.Fatal("reported main context missing", stats)
+	}
+	row := viewer.Row{LastUsage: viewer.Usage{Known: true, Input: 800000}, LastContext: viewer.CallContext{Known: true, Input: 235533}}
+	if card := mobileOrchestrationStatsFor(row); card == nil || card.Input != 235533 {
+		t.Fatal("child context must use the last call instead of total usage", card)
+	}
+}

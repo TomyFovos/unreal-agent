@@ -65,3 +65,36 @@ func TestRowKeepsResponseCacheRatioAcrossCompaction(t *testing.T) {
 		t.Fatalf("compaction changed response cache stats or was omitted from totals: %+v", got)
 	}
 }
+
+func TestLastCallContextSeparateFromAggregateUsage(t *testing.T) {
+	m := New(Options{})
+	selection := func(seq sessionstore.Sequence, model string) host.HistoryItem {
+		return host.HistoryItem{Sequence: seq, Kind: sessionstore.ItemHostRecord, Data: sessionstore.HostRecord{
+			Version: 1, Kind: sessionstore.HostRuntimeApplied,
+			Selection: &sessionstore.RuntimeSelection{Version: 1, Revision: uint64(seq), RequestID: model, Model: model, Provider: "claude-code"},
+		}}
+	}
+	response := func(seq sessionstore.Sequence, model string) host.HistoryItem {
+		return host.HistoryItem{Sequence: seq, Kind: sessionstore.ItemModelResponse, Data: sessionstore.ModelResponse{Response: llm.Response{
+			Model:      "observed-model-id",
+			Usage:      llm.Usage{InputTokens: 300000, CachedInputTokens: 90000, OutputTokens: 300},
+			Generation: &llm.GenerationStatistics{Model: model, ContextKnown: true, ContextTokens: 135000, ContextWindow: 200000, Tokens: llm.TokenCounts{OutputKnown: true, Output: 300}, DurationMicros: 3000000, Source: "provider_api"},
+		}}}
+	}
+	must(t, m.Replace("s", view("s", "g", 1, selection(1, "alias"), response(2, "alias"))))
+	r := row(t, m, "s")
+	if r.LastUsage.Input != 300000 || r.Usage.Input != 300000 || r.LastContext != (CallContext{Known: true, Input: 135000, Window: 200000}) || !r.OutputTPSKnown || r.OutputTPS != 100 {
+		t.Fatalf("context or rate lost: %+v", r)
+	}
+	changed := selection(3, "new")
+	must(t, m.Apply("s", host.Event{Generation: "g", Revision: 2, Kind: "item", Item: &changed}))
+	r = row(t, m, "s")
+	if r.LastContext != (CallContext{}) || r.LastUsage.Known || r.OutputTPSKnown || r.Usage.Input != 300000 {
+		t.Fatalf("stale context after model switch: %+v", r)
+	}
+	stale := response(4, "alias")
+	must(t, m.Apply("s", host.Event{Generation: "g", Revision: 3, Kind: "item", Item: &stale}))
+	if r := row(t, m, "s"); r.LastContext != (CallContext{}) || r.LastUsage.Known || r.OutputTPSKnown || r.Usage.Input != 600000 {
+		t.Fatalf("wrong model used for context: %+v", r.LastContext)
+	}
+}

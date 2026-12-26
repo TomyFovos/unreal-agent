@@ -104,7 +104,6 @@ func (d connectionDirectory) SaveKey(ctx context.Context, p *provider.Compatible
 	if err != nil {
 		return errors.New("認証情報の保存先と権限を確認してください")
 	}
-	manager := credential.NewManager(store)
 	// Publish a new profile only once its printable key can be accepted.
 	if key.Reveal() == "" || strings.IndexFunc(key.Reveal(), func(r rune) bool { return r <= ' ' || r > '~' }) >= 0 {
 		return errors.New("API キーに空白や改行がないか確認してください")
@@ -137,21 +136,38 @@ func (d connectionDirectory) SaveKey(ctx context.Context, p *provider.Compatible
 		}
 		pending = f.Name()
 	}
-	if err = manager.Login(ctx, ref, credential.Material{Token: key, Owner: credential.Managed}); err != nil {
-		return errors.New("API キーを保存できません。入力と保存先の権限を確認してください")
-	}
-	if pending != "" {
-		// The target name is the digest of the full canonical profile.
-		// Only re-entering the identical binding can repair this file.
-		if err = os.Rename(pending, path); err != nil {
+	// Publish the key and profile within one lock so a concurrent /login
+	// deletion cannot interleave between these two writes.
+	partial := false
+	err = store.WithCredential(ctx, ref, func(tx credential.Transaction) error {
+		if err := tx.Write(credential.Record{Metadata: credential.Metadata{Reference: ref}, Material: credential.Material{Token: key, Owner: credential.Managed}}); err != nil {
+			return err
+		}
+		if pending != "" {
+			partial = true
+			return os.Rename(pending, path)
+		}
+		return nil
+	})
+	if err != nil {
+		if partial {
 			return errors.New("キーを保存しましたが接続設定を保存できません")
 		}
+		return errors.New("API キーを保存できません。入力と保存先の権限を確認してください")
 	}
 	return nil
 }
 
 func registerCompatible(config *serveConfiguration, dir string) {
-	profiles, err := connectionDirectory(dir).Profiles()
+	d := connectionDirectory(dir)
+	// First-run runtime.json can contain a snapshot of previously discovered
+	// profiles. Do not resurrect deleted connections on the next launch.
+	for id := range config.Providers {
+		if d.missingProfile(id) {
+			delete(config.Providers, id)
+		}
+	}
+	profiles, err := d.Profiles()
 	if err != nil {
 		var warning *profileWarning
 		if !errors.As(err, &warning) {

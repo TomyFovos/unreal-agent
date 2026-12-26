@@ -43,7 +43,7 @@ func builtinGPTTemplate(c agentrunner.RuntimeConfig, template subagent.Template,
 	}
 	backend, err := c.ProviderRuntime(id)
 	if err != nil {
-		return template, &subagent.RuntimeError{Code: "provider_unavailable", Hint: modelcatalog.AuthRequired.ProviderHint(id)}
+		return template, &subagent.RuntimeError{Code: "provider_unavailable", Hint: childProviderHint(id, true, modelcatalog.AuthRequired)}
 	}
 	var identity agentrunner.RuntimeIdentity
 	if err = json.Unmarshal(template.Runtime, &identity); err != nil {
@@ -303,7 +303,11 @@ func childRuntimeResolverForLayer(c agentrunner.RuntimeConfig, models subagentMo
 				choice.Effort = model.DefaultEffort
 				versionOut.RewrittenEffort = choice.Effort
 			} else {
-				return template, unavailableCandidate{&subagent.RuntimeError{Code: "unsupported_effort", Hint: childModelProblem(name, choice.Provider, choice.Model, choice.Effort)}}
+				hint := childModelProblem(name, choice.Provider, choice.Model, choice.Effort)
+				if model.EffortUnknown && provider.IsCompatible(choice.Provider) {
+					hint = omitChildEffort
+				}
+				return template, unavailableCandidate{&subagent.RuntimeError{Code: "unsupported_effort", Hint: hint}}
 			}
 		}
 		if versionOut.Rewritten && !model.AllowsFast(choice.Provider) {
@@ -835,6 +839,33 @@ func unavailableChildProvider(err error) bool {
 	return false
 }
 
+const (
+	unregisteredChildProvider = "指定した接続IDは未登録です。unreal subagent providers または SubagentStart（action=providers, template=*）で登録IDを確認してください。"
+	omitChildEffort           = "この接続では推論強度を指定できません。--effort（SubagentStart では effort）を省いてください。"
+)
+
+// Discovery can leave a built-in login route unregistered. Only those known
+// routes can use ProviderHint's CLI guidance, whose default is Codex.
+func childProviderHint(id string, unregistered bool, reason modelcatalog.AvailabilityReason) string {
+	switch id {
+	case "openai-codex", claudeagent.ProviderID, claudeagent.APIProviderID, copilotagent.ProviderID, opencodego.ProviderID, "openai":
+		if reason == modelcatalog.CatalogUnavailable {
+			return providerGuidance(id, reason.ProviderHint(id), "。/login でログイン手順を確認してください")
+		}
+		return providerGuidance(id, reason.ProviderHint(id), "。ログイン後は /model refresh を実行してください")
+	}
+	if unregistered {
+		return unregisteredChildProvider
+	}
+	if reason == modelcatalog.CatalogUnavailable {
+		return "モデル一覧を読み取れません。/model で接続先とモデルの登録内容を確認してください。"
+	}
+	if provider.IsCompatible(id) {
+		return "/login でこの接続の API キーと接続先を確認してください。"
+	}
+	return "/model で接続先と認証状態を確認してください。"
+}
+
 func childProviderCatalog(ctx context.Context, c agentrunner.RuntimeConfig, id string) (agentrunner.ProviderRuntime, modelcatalog.Catalog, bool, error) {
 	backend, err := c.ProviderRuntime(id)
 	if buildfeatures.Disabled(id) {
@@ -845,11 +876,11 @@ func childProviderCatalog(ctx context.Context, c agentrunner.RuntimeConfig, id s
 		err = c.CheckProvider(ctx, id)
 	}
 	if err != nil {
-		return backend, modelcatalog.Catalog{}, unregistered || unavailableChildProvider(err), &subagent.RuntimeError{Code: "provider_unavailable", Hint: providerGuidance(id, modelcatalog.AuthRequired.ProviderHint(id), "。ログイン後は /model refresh を実行してください")}
+		return backend, modelcatalog.Catalog{}, unregistered || unavailableChildProvider(err), &subagent.RuntimeError{Code: "provider_unavailable", Hint: childProviderHint(id, unregistered, modelcatalog.AuthRequired)}
 	}
 	catalog, err := c.Catalog(ctx, id)
 	if err != nil || !catalog.Available {
-		return backend, catalog, unavailableChildProvider(err), &subagent.RuntimeError{Code: "provider_unavailable", Hint: providerGuidance(id, modelcatalog.CatalogUnavailable.ProviderHint(id), "。/login でログイン手順を確認してください")}
+		return backend, catalog, unavailableChildProvider(err), &subagent.RuntimeError{Code: "provider_unavailable", Hint: childProviderHint(id, false, modelcatalog.CatalogUnavailable)}
 	}
 	return backend, catalog, false, nil
 }

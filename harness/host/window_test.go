@@ -262,6 +262,11 @@ func testHostWindowPending(t *testing.T, fake *testclaude.Fixture) {
 	t.Helper()
 	ctx, dir := t.Context(), t.TempDir()
 	store, old, oldLocator := seedWindowHistory(t, dir)
+	// This fixture models a question already dismissed by a legacy input.
+	// A new Host retains unanswered questions across unrelated messages.
+	checkHostRestore(t, store.AppendInput(ctx, "window", input("legacy-answer", "Use the fixture target.")))
+	checkHostRestore(t, store.AppendTurn(ctx, "window", session.Turn{ID: "legacy", PreviousTurnID: "old", Type: session.TurnRegular, ContextStrategy: contextengine.WindowThreeLayer}))
+	checkHostRestore(t, store.AppendModelResponse(ctx, "window", sessionstore.ModelResponse{TurnID: "legacy", Response: llm.Response{Stop: llm.StopComplete}}))
 	spec, err := operation.NewRemoteJobSpec(operation.RemoteJobPlan{
 		Type: "subagent", Version: 1,
 		Data: []byte(`{"Action":"start","ParentID":"window","Template":"worker","Text":"fixture child"}`),

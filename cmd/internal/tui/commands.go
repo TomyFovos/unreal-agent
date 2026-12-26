@@ -25,22 +25,24 @@ type commandCandidate struct {
 
 var commandCatalog = []commandCandidate{
 	{"/stop", "/stop", "停止する対象を選ぶ", noArguments},
-	{"/stop sub", "/stop sub", "cancel every sub-agent; the main agent goes on", noArguments},
-	{"/stop main", "/stop main", "interrupt the main agent's current work; sub-agents go on", noArguments},
-	{"/stop main+sub", "/stop main+sub", "interrupt the main agent and cancel every sub-agent", noArguments},
-	{"/stop session", "/stop session", "stop this session now (/resume restarts it)", noArguments},
+	{"/stop sub", "/stop sub", "子の作業を停止（メインは継続）", noArguments},
+	{"/stop main", "/stop main", "メインの作業だけを中断", noArguments},
+	{"/stop main+sub", "/stop main+sub", "メインと子の作業を中断", noArguments},
+	{"/stop session", "/stop session", "会話全体を停止（/resume で再開可能）", noArguments},
 	{"/stop now", "/stop now", "hard stop this session", noArguments},
 	{"/stop idle", "/stop idle", "stop when the agent is idle", noArguments},
 	{"/resume", "/resume", "会話を再開", noArguments},
 	{"/retry", "/retry", "resend the last uncertain input safely", noArguments},
 	{"/detach", "/detach", "実行を続けたまま画面を閉じる", noArguments},
+	{"/login manual", "/login manual", "モデル ID を手動で追加", noArguments},
+	{"/login help", "/login help", "手動ログインの手順", noArguments},
 	{"/login", "/login", "ログイン・API キー変更・接続先追加", noArguments},
 	{"/children", "/children", "how to select a child", noArguments},
 	{"/child", "/child ID", "focus a child agent", requiredArguments},
 	{"/child-history", "/child-history [after] [limit]", "load a page of its history", optionalArguments},
 	{"/child-next", "/child-next", "load the next history page", noArguments},
 	{"/child-cancel", "/child-cancel [reason]", "選択中の子を停止する（引数は理由）", optionalArguments},
-	{"/child-resume", "/child-resume", "confirm ownership of the focused child", noArguments},
+	{"/child-resume", "/child-resume", "選択した子が親の管理下にあるか確認（再起動はしません）", noArguments},
 	{"/child-retry", "/child-retry", "retry the last uncertain child request", noArguments},
 	{"/children start", "/children start TEMPLATE", "start child: [PROVIDER MODEL EFFORT] -- TASK", requiredArguments},
 	{"/children retry-start", "/children retry-start", "retry an uncertain child start with the same input ID", noArguments},
@@ -62,12 +64,12 @@ var commandCatalog = []commandCandidate{
 	{"/display gap", "/display gap N | + | - | auto", "set the Split gap width in columns", requiredArguments},
 	{"/display work", "/display work N | + | - | auto | default", "set the Split work-pane width in columns", requiredArguments},
 	{"/export", "/export", "会話や応答を書き出す", noArguments},
-	{"/export last", "/export last", "export the latest public agent response as Markdown", noArguments},
-	{"/export all", "/export all", "export the full public conversation as Markdown", noArguments},
-	{"/export pick", "/export pick", "choose a public agent response to export as Markdown", noArguments},
+	{"/export last", "/export last", "最新の応答を書き出す", noArguments},
+	{"/export all", "/export all", "会話全体を書き出す（会話ID・利用統計などを含む）", noArguments},
+	{"/export pick", "/export pick", "応答一覧から選択する", noArguments},
 	{"/copy", "/copy", "会話や応答をコピー", noArguments},
-	{"/copy all", "/copy all", "copy the full public conversation as Markdown to the clipboard", noArguments},
-	{"/copy last", "/copy last", "copy the latest public agent response to the clipboard", noArguments},
+	{"/copy all", "/copy all", "会話の発言すべてをコピー", noArguments},
+	{"/copy last", "/copy last", "最新の応答をコピー", noArguments},
 	{"/help", "/help", "操作方法", noArguments},
 }
 
@@ -222,9 +224,9 @@ func commandSheetWithin(s Snapshot, u UIState, l layout, budget int) ([]line, in
 	start, end := menuWindow(len(options), selected, u.MenuOffset, limit)
 	var out []line
 	if start > 0 && limit > 1 {
-		value := u.Theme.symbol("↑", "^") + " more"
+		value := u.Theme.symbol("↑", "^") + " 続き"
 		if limit == 2 && end < len(options) {
-			value = u.Theme.symbol("↑↓", "^v") + " more"
+			value = u.Theme.symbol("↑↓", "^v") + " 続き"
 		}
 		out = append(out, l.gutter("", "", textLine(value, meta)))
 	}
@@ -234,15 +236,10 @@ func commandSheetWithin(s Snapshot, u UIState, l layout, budget int) ([]line, in
 		if l.text >= 26 {
 			value = fmt.Sprintf("%-12s  %s", value, c.Description)
 		}
-		mark, st := "", normal
-		if i == selected && u.MenuSelection >= 0 {
-			mark = u.Theme.symbol("▶", "*")
-			st = selectionStyle
-		}
-		out = append(out, l.gutter("", mark, textLine(tail(value, l.text, u.Theme), st)))
+		out = append(out, panelChoice(u.Theme, l.width, i == selected && u.MenuSelection >= 0, value, true))
 	}
 	if end < len(options) && len(out) < limit {
-		out = append(out, l.gutter("", "", textLine(u.Theme.symbol("↓", "v")+" more", meta)))
+		out = append(out, l.gutter("", "", textLine(u.Theme.symbol("↓", "v")+" 続き", meta)))
 	}
 	return out, start
 }
@@ -366,7 +363,13 @@ func helpSheet(t Theme, short bool) *Sheet {
 	keys := []string{"操作     " + t.symbol("⏎", "enter") + " または Ctrl+Enter 送信  " + t.symbol("⇥", "tab") + " 補完  " + t.symbol("↑↓", "up/down") + " 選択  PgUp/PgDn スクロール",
 		"改行     Shift/Alt+Enter または \\ の後に Enter",
 		"編集     ^A 全選択  文字入力・貼り付けで置換  Backspace/Delete 削除  Esc/矢印で選択解除  Home 先頭",
-		"操作     ^C 応答待ちを取り消し（待機中以外はセッションを停止）  ^D 切り離し  ^O tool details"}
+		"Ctrl+C   会話入力中は下書きを消して会話を停止",
+		"Ctrl+C   送信・読み込みなどの結果待ち中は待機だけを中止（受付済みの依頼は継続）",
+		"Ctrl+D   作業を続けたまま画面を閉じる",
+		"/stop main  メインの作業だけを中断",
+		"Ctrl+O   ツールの詳細を表示・非表示",
+		"要確認   F8 またはヘッダーの件数をクリックして再表示  Esc で閉じる  Enter で回答",
+		"作業履歴  クリック / ^G 個別に開閉  /display 表示・非表示"}
 	var lines []string
 	if short {
 		lines = append(lines, keys...)
@@ -375,7 +378,7 @@ func helpSheet(t Theme, short bool) *Sheet {
 		lines = append(lines, session...)
 		lines = append(lines, keys...)
 	}
-	lines = append(lines, "「/」でコマンドを検索　Enter/Esc で閉じる")
+	lines = append([]string{"Esc または Enter でヘルプを閉じ、入力欄で / を押して検索"}, lines...)
 	for _, command := range menuCatalog() {
 		switch command.Name {
 		case "/stop", "/resume", "/detach", "/help":
@@ -392,7 +395,13 @@ func helpSheet(t Theme, short bool) *Sheet {
 		}
 		lines = append(lines, fmt.Sprintf("%-13s%s", command.Name, description))
 	}
-	lines = append(lines, "コピー    /copy all 会話全体  /copy last 最新の応答",
-		"表示      分割表示は120列以上で利用可能")
+	lines = append(lines, "コピー    /copy all 会話の発言すべてをコピー  /copy last 最新の応答",
+		"表示      分割表示は120列以上で利用可能",
+		"注意事項",
+		"Permissions は操作の許可を管理します。OS の隔離機能はありません。",
+		"「今後も許可」はこの会話と配下のエージェントの同じ操作に適用します。",
+		"ファイルは同じパスへの同じ操作なら、変更内容が異なっても許可されます。",
+		"コマンドは実行環境と作業フォルダーも一致する場合に限ります。",
+		"/permissions で一括解除できます。権限モードの変更や会話の停止でも解除されます。")
 	return &Sheet{Title: "help", Lines: lines}
 }

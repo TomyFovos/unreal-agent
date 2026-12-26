@@ -3,14 +3,15 @@ package tui
 import (
 	"context"
 	"encoding/base64"
-	"regexp"
 	"strings"
 	"testing"
 )
 
 func TestRunCopyAllWritesCanonicalConversationToClipboard(t *testing.T) {
 	f := conversationFixture("先の返答", "最後の返答 👩🏽‍💻")
-	want, err := ConversationText(t.Context(), f, "s", throughHistory(f))
+	p := copyPicker(nil)
+	p.CopyThrough = throughHistory(f)
+	want, err := copyPickerText(t.Context(), f, "s", p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,8 +42,7 @@ func TestRunCopyAllWritesCanonicalConversationToClipboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamp := regexp.MustCompile(`Exported: [^\n]*`)
-	if stamp.ReplaceAllString(string(body), "") != stamp.ReplaceAllString(want, "") {
-		t.Fatalf("/copy all did not write the canonical Markdown: %q", body)
+	if string(body) != want || strings.Contains(want, "Exported:") || strings.Contains(want, "Session:") || !strings.Contains(want, "先の返答") || !strings.Contains(want, "最後の返答 👩🏽‍💻") {
+		t.Fatalf("/copy all differs from the message picker or exposes metadata: %q", body)
 	}
 }

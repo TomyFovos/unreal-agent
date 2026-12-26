@@ -306,6 +306,9 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 			return err
 		}
 		catalogUI := modelUI{apiReads: apiReads, rediscover: rediscover, supported: config.providerStatuses, runtime: runtimeConfig, templates: templates, policy: policy, codexRead: codexRead, claudeAgent: claudeAgent, copilotAgent: copilotAgent, agyAgent: agyAgent, openCodeGo: openCodeGoModels, subagentModel: roleModels}
+		if normalMode && (config.Launcher == nil || config.Launcher.DiscoverProviders == nil || *config.Launcher.DiscoverProviders) {
+			catalogUI.connections = connections
+		}
 		if subagentModelPath != "" {
 			build := factory
 			factory = func(ctx context.Context, id session.ID) (host.Runtime, error) {

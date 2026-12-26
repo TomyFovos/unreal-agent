@@ -31,16 +31,20 @@ const replyPrompt = "あなたは答える道。作業は別の process で続�
 // the coordinator goroutine, which alone writes the kind=reply record. The
 // reply goroutine itself writes nothing.
 type replyPathResult struct {
-	inputID inbox.ID
-	result  llm.ReplyResult
-	err     error
+	inputID           inbox.ID
+	started, returned time.Time
+	model             llm.Model
+	result            llm.ReplyResult
+	err               error
 }
 
 // replyPathEligible reports whether the reply path may start for one input.
 // All conditions must hold; a missing one leaves the input to the working
 // path exactly as before.
 func (current *coordinator) replyPathEligible(input inbox.Input, deferred bool) bool {
-	if !current.dependencies.ReplyPath || !deferred || input.Kind != inbox.InputExternal {
+	// A targeted answer belongs to the working conversation. Classifying
+	// it as a new question could suppress the wake for pending work.
+	if !current.dependencies.ReplyPath || !deferred || input.Kind != inbox.InputExternal || input.AnswerTo != "" {
 		return false
 	}
 	if current.replyRunningID != "" {
@@ -77,6 +81,7 @@ func (current *coordinator) startReplyPath(ctx context.Context, input inbox.Inpu
 	current.replyRunningID = input.ID
 	request, options := current.idleRequest, current.idleOptions
 	done := current.replyDone
+	started := time.Now()
 	status := current.replyStatusText()
 	prompt := fmt.Sprintf(replyPrompt, status, text)
 	// One line per fork, so a real run shows what the reply path was told.
@@ -84,9 +89,10 @@ func (current *coordinator) startReplyPath(ctx context.Context, input inbox.Inpu
 	go func() {
 		defer close(done)
 		defer cancelCall()
-		result, err := replier.Reply(callCtx, llm.ReplyRequest{Request: request, Options: options, Prompt: prompt})
+		result, err := replier.Reply(callCtx, llm.ReplyRequest{Request: request, Options: options, Prompt: prompt, InputID: string(input.ID)})
+		returned := time.Now()
 		select {
-		case results <- replyPathResult{inputID: input.ID, result: result, err: err}:
+		case results <- replyPathResult{inputID: input.ID, result: result, err: err, started: started, returned: returned, model: request.Model}:
 		case <-stopCtx.Done():
 		}
 	}()
@@ -140,7 +146,19 @@ func (current *coordinator) replyStatusText() string {
 	if len(busy) != 0 {
 		status = strings.Join(busy, "・")
 	}
-	return fmt.Sprintf("%s（経過 %d 秒）。動いている子: %d 本%s", status, elapsed, len(children), replyChildrenSuffix(children))
+	summary := fmt.Sprintf("%s（経過 %d 秒）。動いている子: %d 本%s", status, elapsed, len(children), replyChildrenSuffix(children))
+	// Count already decoded notices at the fork boundary. An ended notice
+	// says nothing about success or acceptance by the parent.
+	var pending int
+	for _, queued := range current.deferredContext {
+		if queued.peer.Kind == "ended" && !queued.peer.AutoAccepted {
+			pending++
+		}
+	}
+	if pending > 0 {
+		summary += fmt.Sprintf("。作業側に未反映の子の終了通知: %d 件。成功・検証済みとは限らない。", pending)
+	}
+	return summary
 }
 
 func replyChildrenSuffix(children []string) string {
@@ -262,6 +280,10 @@ func (current *coordinator) replyHandoff(input inbox.Input) inbox.Input {
 // the same control inputs /stop would. A failed reply writes nothing, so
 // the input stays unanswered for the working path.
 func (current *coordinator) acceptReplyPath(ctx context.Context, received replyPathResult) error {
+	accepted := time.Now()
+	if current.cancelReply != nil {
+		current.cancelReply()
+	}
 	current.cancelReply = nil
 	current.replyDone = nil
 	current.replyRunningID = ""
@@ -282,8 +304,8 @@ func (current *coordinator) acceptReplyPath(ctx context.Context, received replyP
 		InputID:     received.inputID,
 		Class:       class,
 		Text:        answer,
-		Model:       current.idleRequest.Model.ID,
-		Effort:      current.idleRequest.Model.ReasoningEffort.Normalize(),
+		Model:       received.model.ID,
+		Effort:      received.model.ReasoningEffort.Normalize(),
 		FirstTextMS: received.result.FirstTextMS,
 		TotalMS:     received.result.TotalMS,
 	}
@@ -294,6 +316,15 @@ func (current *coordinator) acceptReplyPath(ctx context.Context, received replyP
 	record := sessionstore.HostRecord{Version: 1, Kind: sessionstore.HostReply, Reply: reply}
 	if err := current.persistReply(ctx, record); err != nil {
 		return err
+	}
+	// TotalMS is only the provider's inner call. Record the surrounding
+	// intervals separately without logging the user's text or the draft.
+	if !received.started.IsZero() && !received.returned.IsZero() {
+		slog.Info("reply path timing", "session", current.dependencies.SessionID,
+			"input", received.inputID, "path_ms", received.returned.Sub(received.started).Milliseconds(),
+			"provider_ms", reply.TotalMS, "first_text_ms", reply.FirstTextMS,
+			"dispatch_wait_ms", accepted.Sub(received.returned).Milliseconds(),
+			"commit_ms", time.Since(accepted).Milliseconds())
 	}
 	// A forward or a stop is the working path's to act on, and a failed reply
 	// wrote nothing, so both stay ordinary pending inputs that wake the model.

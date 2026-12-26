@@ -95,6 +95,10 @@ type ReplyRequest struct {
 	Request Request
 	Options RequestOptions
 	Prompt  string
+	// InputID ties transient reply output to the original input. Progress is
+	// separate from the working call and must never record tool activity.
+	InputID  string
+	Progress func(Progress)
 }
 
 // ReplyResult carries the forked call's answer and its measured timing/usage.

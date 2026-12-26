@@ -76,7 +76,7 @@ func approvalRequest(params permissionParams) (permission.Request, string) {
 		URL         string `json:"URL"`
 		Query       string `json:"Query"`
 	}
-	_ = json.Unmarshal(call.RawInput, &input)
+	decoded := json.Unmarshal(call.RawInput, &input) == nil
 	name := tool.AntigravityCLIName
 	detail := ""
 	readOnly := false
@@ -112,13 +112,25 @@ func approvalRequest(params permissionParams) (permission.Request, string) {
 	if call.ToolCallID == "" {
 		id = "agy:" + uuid.New().String()
 	}
-	return permission.Request{
+	request := permission.Request{
 		ID:              id,
 		Tool:            name,
 		Scope:           clip(scope, 512),
 		Privileged:      !readOnly,
 		ReadOnlyCommand: readOnly,
-	}, detail
+	}
+	// Generic edit/delete/move labels cannot establish the operation.
+	// run_command does not specify the complete execution context.
+	if decoded && call.Kind == "edit" && request.Scope == scope && input.CommandLine == "" &&
+		(len(call.Locations) == 0 || len(call.Locations) == 1 && call.Locations[0].Path == input.Path) {
+		switch call.Name {
+		case "write_file":
+			request.RememberKey = permission.FileRememberKey("agy", "write", input.Path)
+		case "edit_file":
+			request.RememberKey = permission.FileRememberKey("agy", "edit", input.Path)
+		}
+	}
+	return request, detail
 }
 
 // outcomeFor answers agy with an option it actually offered: allow_once to

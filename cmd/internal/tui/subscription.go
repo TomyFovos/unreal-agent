@@ -154,14 +154,13 @@ func remainingPercent(used float64) float64 {
 // usageSheet is rebuilt from the latest tree observations and spend snapshots
 // while open. Opening the panel never sends a message or calls a provider.
 func usageSheet(s Snapshot, u UIState, width, offset int) *Sheet {
-	sheet := &Sheet{Title: "/usage", Offset: offset, usage: true}
+	sheet := &Sheet{Title: u.Theme.symbol("残りの利用枠と料金", "Remaining allowances and charges"), Offset: offset, usage: true}
 	add := func(row line) {
 		text := strings.TrimPrefix(row.plain(), u.Theme.symbol(" · ", " / "))
 		if text == "" {
 			return
 		}
-		// Scrolling can put any line beside the title.
-		room := max(1, width-2-len(sheet.Title)-1)
+		room := max(1, width-2)
 		for _, l := range wrapLine(textLine(text, normal), room, false, 0) {
 			sheet.Lines = append(sheet.Lines, l.plain())
 		}
@@ -186,8 +185,7 @@ func usageSheet(s Snapshot, u UIState, width, offset int) *Sheet {
 		add(spendLine(spend, u.Theme, day))
 	}
 	if len(sheet.Lines) == 0 {
-		add(textLine(u.Theme.symbol("利用枠・課金額の報告はまだありません", "No allowance or charge reported yet"), meta))
+		add(textLine(u.Theme.symbol("利用枠・料金の報告はまだありません。", "No allowance or charge reported yet"), meta))
 	}
-	add(textLine(u.Theme.symbol("詳細・更新時刻は /analyze   Esc 閉じる", "Details and reset times: /analyze   Esc close"), meta))
 	return sheet
 }

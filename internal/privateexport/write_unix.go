@@ -26,7 +26,7 @@ func Write(ctx context.Context, dir, prefix, ext string, data []byte) (string, e
 // session/user text. A failed write leaves no completed export.
 func WriteStream(ctx context.Context, dir, prefix, ext string, write func(io.Writer) error) (string, error) {
 	validPrefix := prefix == "analysis" || prefix == "response" || prefix == "session"
-	validType := ext == "json" || ext == "md" || prefix == "analysis" && ext == "csv"
+	validType := ext == "json" || ext == "md" || prefix == "analysis" && (ext == "csv" || ext == "zip")
 	if !validPrefix || !validType {
 		return "", errors.New("unsupported private export type")
 	}

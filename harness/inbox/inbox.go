@@ -25,6 +25,12 @@ type Input struct {
 	ID      ID
 	Kind    InputKind
 	Payload jsontext.Value `json:",omitzero"`
+	// AnswerTo links this human message to one pending question. It travels
+	// with the external input, so a retry cannot record a second answer.
+	AnswerTo string `json:",omitzero"`
+	// KeepQuestions is stamped by the Session writer only. A pre-upgrade
+	// input used to dismiss all questions, even without an answer.
+	KeepQuestions bool `json:",omitzero"`
 	// Deferred records that the Coordinator queued this input for the next
 	// model read boundary. Only the Coordinator sets it.
 	Deferred bool `json:",omitzero"`
@@ -33,6 +39,9 @@ type Input struct {
 func (input Input) Validate() error {
 	if input.ID == "" {
 		return fmt.Errorf("input ID is empty")
+	}
+	if input.AnswerTo != "" && input.Kind != InputExternal {
+		return fmt.Errorf("only an external input can answer a user question")
 	}
 	switch input.Kind {
 	case InputExternal, InputCrash:

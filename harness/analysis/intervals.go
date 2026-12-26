@@ -41,6 +41,7 @@ type RoleInterval struct {
 	Usage                            viewer.Usage
 }
 type roleSummary struct {
+	Label           string `json:",omitzero"`
 	Periods         []RoleInterval
 	Purpose         string
 	PurposeRevision uint64
@@ -84,7 +85,7 @@ func (r *roleHistory) observe(id session.ID, item host.HistoryItem, active *sess
 			r.Periods[i].Inherited = true
 		}
 		r.Branch = item.Sequence
-		r.Purpose, r.PurposeRevision = "", 0
+		r.Purpose, r.PurposeRevision, r.Label = "", 0, ""
 		r.turns = nil
 		return
 	case sessionstore.HostRecord:
@@ -95,6 +96,7 @@ func (r *roleHistory) observe(id session.ID, item host.HistoryItem, active *sess
 				PurposeRevision uint64
 			}
 			if json.Unmarshal(v.Configuration, &meta) == nil {
+				r.Label = viewer.SafeText(meta.PurposeID)
 				r.Purpose, r.PurposeRevision = reportID("purpose", meta.PurposeID), meta.PurposeRevision
 			}
 			source = "configuration"

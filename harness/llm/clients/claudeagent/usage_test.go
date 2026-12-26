@@ -3,6 +3,7 @@ package claudeagent
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"testing"
@@ -121,6 +122,57 @@ func TestExecutionUsageIncludesDiscardedOutputAndNativeModels(t *testing.T) {
 			if len(models) != 2 || models["claude-opus-5-5"].InputTokens != 291 || models["claude-opus-5-5"].OutputTokens != 128512 || models["native-model"].InputTokens != 7 || models["native-model"].OutputTokens != 8192 {
 				t.Fatal("bad model attribution or synthetic model included", models)
 			}
+		}
+	}
+}
+
+func TestWindowOnlyFromMainModelInThisExecution(t *testing.T) {
+	round := newTurn(t.Context(), func() {}, llm.RequestOptions{}, &writer{w: io.Discard}, observed.NewResults(), &approver{}, t.TempDir(), "session")
+	round.handle(frame{Type: "system", Subtype: "init", Model: "opus"})
+	now := time.Unix(100, 0)
+	round.now = func() time.Time { now = now.Add(time.Second); return now }
+	round.mark = now
+	parent := "tool-child"
+	for _, f := range []frame{
+		{Type: "stream_event", Event: jsontext.Value(`{"type":"message_start","message":{"model":"claude-opus-5-6","usage":{"input_tokens":235533}}}`)},
+		{Type: "stream_event", Event: jsontext.Value(`{"type":"message_delta","usage":{"output_tokens":17}}`)},
+		{Type: "stream_event", Event: jsontext.Value(`{"type":"message_stop"}`)},
+		{Type: "stream_event", ParentToolUseID: &parent, Event: jsontext.Value(`{"type":"message_start","message":{"model":"helper","usage":{"input_tokens":3}}}`)},
+		{Type: "assistant", ParentToolUseID: &parent, Message: jsontext.Value(`{"model":"helper","usage":{"input_tokens":3}}`)},
+		{Type: "assistant", Message: jsontext.Value(`{"model":"<synthetic>"}`)},
+	} {
+		round.handle(f)
+	}
+	var result frame
+	if err := json.Unmarshal([]byte(`{"type":"result","modelUsage":{"opus":{"contextWindow":1234},"claude-opus-5-6":{"contextWindow":1000000,"inputTokens":4200000},"helper":{"contextWindow":5678}}}`), &result); err != nil {
+		t.Fatal(err)
+	}
+	r := round.finish(&result)
+	if g := r.Generation; g == nil || !g.Valid() || g.ContextWindow != 1_000_000 || g.ContextTokens != 235533 || r.Usage.InputTokens != 235533 || r.Usage.OutputTokens != 17 {
+		t.Fatalf("wrong model, usage or context: %+v %+v", g, r.Usage)
+	}
+}
+func TestOptionalWindowMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int64
+	}{
+		{"500000", 500000}, {"0", 0}, {"-1", 0}, {"null", 0}, {`"unknown"`, 0}, {"{}", 0}, {"2.4", 0}, {"9223372036854775808", 0},
+	} {
+		var row cliModel
+		if err := json.Unmarshal([]byte(`{"value":"opus","contextWindow":`+tc.value+`}`), &row); err != nil {
+			t.Fatal(err)
+		}
+		c := normalize([]cliModel{row})
+		if len(c.Models) != 1 || c.Models[0].ContextWindow != tc.want {
+			t.Fatalf("catalog value %s: %+v", tc.value, c)
+		}
+		var result frame
+		if err := json.Unmarshal([]byte(`{"type":"result","modelUsage":{"opus":{"contextWindow":`+tc.value+`}}}`), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.contextWindow("opus") != tc.want || result.contextWindow("other") != 0 || result.contextWindow("") != 0 {
+			t.Fatal(tc.value)
 		}
 	}
 }

@@ -149,25 +149,10 @@ def session_id(value):
     return value
 
 
-QUICK_START = """Unreal Agent - Quick Start
-
-Enter          メッセージ送信
-/model         モデル変更
-/permissions   権限変更
-Ctrl+D         detach
-
-注意：Full AccessはOS隔離を提供しない。
-"""
-
-
 def readme(package):
     # The verified local operator README can be replayed without authentication,
     # a Session, an inference request or a human permission challenge.
     print(files.read_owned(package / "README.md", limit=32768).decode("utf-8"), flush=True)
-
-
-def instructions(package):
-    print(QUICK_START, flush=True)
 
 
 def inspect_view(p, b, session):
@@ -396,9 +381,6 @@ def main(argv=None):
             pilot.fail("gate_binding_mismatch", "Installed kit identity changed; keep existing state and do not start/stop a Host.")
         if args.command == "open":
             session = session_id(args.value)
-            instructions(package)
-            # Recheck external auth/policy after an arbitrarily long human
-            # reading pause. Audit/trust opt-in remains bound and mandatory.
             preflight(package, meta, p, b)
             env = {k:v for k,v in os.environ.items() if k in ("HOME", "PATH", "TERM", "LANG", "COLORTERM", "NO_COLOR", "CLAUDE_CONFIG_DIR", "SBX_CRED_OPENAI_MODE", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")}
             os.chdir(p["workspace"])

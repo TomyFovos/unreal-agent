@@ -74,6 +74,7 @@ type Errors struct {
 	Recent                             []Event
 }
 type Report struct {
+	BundleScope         BundleScope `json:"-"`
 	embedded            *TreeReport
 	Ledger              *subagent.UsageReport    `json:"-"`
 	Dashboard           *Dashboard               `json:"-"`
@@ -135,6 +136,8 @@ func (r Report) MarshalJSON() ([]byte, error) {
 }
 
 type call struct {
+	target                         string
+	sequence                       sessionstore.Sequence
 	name                           string
 	id                             string
 	turn                           session.TurnID
@@ -394,7 +397,7 @@ func (a *Accumulator) Apply(item host.HistoryItem) {
 			}
 			if tc, ok := out.Data.(llm.ToolCall); ok {
 				key := string(v.TurnID) + "\x00" + tc.CallID
-				a.calls[key] = &call{name: viewer.SafeText(tc.Name), id: tc.CallID, turn: v.TurnID, start: item.RecordedAt, childWait: toolWaitsForChildren(tc)}
+				a.calls[key] = &call{target: targetKey(tc), sequence: item.Sequence, name: viewer.SafeText(tc.Name), id: tc.CallID, turn: v.TurnID, start: item.RecordedAt, childWait: toolWaitsForChildren(tc)}
 				a.addEvent(Event{At: item.RecordedAt, Kind: "tool call", Name: viewer.SafeText(tc.Name)})
 			}
 			if a.childOnly {

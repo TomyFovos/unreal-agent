@@ -48,6 +48,8 @@ func startProcess(ctx context.Context, c Config, child ChildConfig, mode permiss
 	p.endpoint = ep
 	go func() {
 		defer close(p.done)
+		var probes sync.WaitGroup
+		defer probes.Wait()
 		defer cancel()
 		defer c.Owner.SetChildModelProgress(child.ChildID, host.ModelProgress{})
 		decoder := frameDecoder{}
@@ -87,6 +89,21 @@ func startProcess(ctx context.Context, c Config, child ChildConfig, mode permiss
 							if welcomed && f.ModelProgress != nil {
 								c.Owner.SetChildModelProgress(child.ChildID, *f.ModelProgress)
 							}
+						case "grant_check":
+							if !welcomed || mode == "" || f.ID == "" || f.Grant == nil || f.Grant.Tool == "" || len(f.Grant.Digest) != 64 {
+								err = fmt.Errorf("invalid child grant query")
+								break
+							}
+							// A grandchild lookup may need an upstream round trip.
+							// Keep the child's stream draining in the meantime.
+							probes.Go(func() {
+								result := ep.envelope("grant_result")
+								result.ID = f.ID
+								result.Granted = lookupGrant(ctx, *f.Grant)
+								if ep.write(ctx, result) != nil {
+									cancel()
+								}
+							})
 						case "approval", "approval_done":
 							if f.Approval == nil || f.Approval.ID == "" {
 								err = fmt.Errorf("invalid child approval frame")
@@ -152,6 +169,9 @@ func startProcess(ctx context.Context, c Config, child ChildConfig, mode permiss
 	go func() {
 		hello := ep.envelope("hello")
 		hello.ID = modelProgressHandshake
+		if mode != "" {
+			hello.ID = modelProgressGrantsHandshake
+		}
 		hello.ModelProgress = &host.ModelProgress{} // advertise usage resets in progress frames
 		hello.Config = &child
 		hello.Input = c.continuation

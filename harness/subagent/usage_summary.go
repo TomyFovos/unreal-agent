@@ -17,7 +17,7 @@ import (
 // that the projection or the summary uses changes. TestSpendSummaryVersion
 // records a fingerprint of those types and a digest of a fixed tree's
 // summaries for each version, and fails until both are updated together.
-const spendSummaryVersion = 4
+const spendSummaryVersion = 5
 
 // spendNode is the spend input of an archived child, decoded from the summary
 // beside its record instead of replayed from that record.

@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -306,7 +305,8 @@ func childDock(s Snapshot, u UIState, l layout, compact bool) []line {
 		return nil
 	}
 	activeDescendant := activeChildAncestors(rows, s)
-	if id := focus(u, s); id != "" && !compact && !l.tiny {
+	id := focus(u, s)
+	if id != "" && !compact && !l.tiny {
 		limit := 7
 		if l.height < 20 {
 			limit = 2
@@ -327,67 +327,47 @@ func childDock(s Snapshot, u UIState, l layout, compact bool) []line {
 			}
 		}
 	}
-	marks := marksFor(u, s)
-	// Ended children remain in /children and completion history. They
-	// leave the active dock immediately, even while the editor is idle.
-	rows = slices.DeleteFunc(slices.Clone(rows), func(r viewer.Row) bool {
-		return childVisualState(r, s).ended()
-	})
-	if len(rows) == 0 {
+	// Chat already counts normal activity in the header. Fold exceptions by
+	// state instead of repeating every child's badge. Finished rows belong to
+	// /children and completion history, even when the editor is idle.
+	counts := map[visualState]int{}
+	var failed, stalled int
+	for _, r := range rows {
+		state := childVisualState(r, s)
+		switch {
+		case state.ended():
+			continue
+		case !s.Connected || r.NeedsResync:
+			counts[stateUnknown]++
+		case r.Failure != "" || r.Problem != "":
+			failed++
+		case !activeDescendant[r.ID] && childStalled(r, s, u.Now):
+			stalled++
+		default:
+			counts[state]++
+		}
+	}
+	var summary line
+	add := func(label string, n int, ink colorRole) {
+		if n > 0 {
+			summary = joined(summary, textLine(fmt.Sprintf("  %s %d", label, n), visualStyle(ink)))
+		}
+	}
+	add("エラー", failed, stateBad)
+	add("親の承認待ち", counts[stateApproval], modalWarn)
+	add("停止処理中", counts[stateCanceling], dimColor)
+	add("動きなし", stalled, stateStall)
+	add("利用上限待ち", counts[stateUsageWait], dimColor)
+	add("起動中", counts[stateStarting], dimColor)
+	add("順番待ち", counts[stateQueued], dimColor)
+	add("状態不明", counts[stateUnknown], dimColor)
+	if counts[stateWorking] > 0 && !backgroundActive(s, u) {
+		add("作業中", counts[stateWorking], dimColor)
+	}
+	if len(summary) == 0 {
 		return nil
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
-			return rows[i].CreatedAt.Before(rows[j].CreatedAt)
-		}
-		return rows[i].ID < rows[j].ID
-	})
-	working, starting, queued, unknown := 0, 0, 0, 0
-	for _, r := range rows {
-		switch childVisualState(r, s) {
-		case stateWorking, stateCanceling:
-			working++
-		case stateStarting:
-			starting++
-		case stateQueued:
-			queued++
-		case stateUnknown:
-			unknown++
-		}
-	}
-	summary := fmt.Sprintf("   作業中 %d", working)
-	if starting > 0 {
-		summary += fmt.Sprintf("  起動中 %d", starting)
-	}
-	if queued > 0 {
-		summary += fmt.Sprintf("  順番待ち %d", queued)
-	}
-	if unknown > 0 {
-		summary += fmt.Sprintf("  不明 %d", unknown)
-	}
-	right := textLine(summary, visualStyle(dimColor))
-	prefix := textLine("子  ", strong)
-	var badges line
-	for i, r := range rows {
-		mark, _, color := childVisualState(r, s).presentation(u.Theme)
-		if !activeDescendant[r.ID] && childStalled(r, s, u.Now) {
-			mark, color = "!", visualStyle(stateStall)
-		}
-		badge := joined(textLine("["+marks[r.ID]+"]", visualStyle(badgeColor)), textLine(mark, color))
-		if len(badges) > 0 {
-			badge = joined(textLine(" ", normal), badge)
-		}
-		remainder := ""
-		if i+1 < len(rows) {
-			remainder = fmt.Sprintf(" +%d", len(rows)-i-1)
-		}
-		if prefix.width()+badges.width()+badge.width()+len(remainder)+right.width() > l.main {
-			badges = joined(badges, textLine(fmt.Sprintf(" +%d", len(rows)-i), visualStyle(dimColor)))
-			break
-		}
-		badges = append(badges, badge...)
-	}
-	return []line{joined(prefix, badges, right).clip(l.main)}
+	return []line{joined(textLine("子", strong), summary).clip(l.main)}
 }
 
 func childRail(s Snapshot, u UIState, l layout, height int) []line {

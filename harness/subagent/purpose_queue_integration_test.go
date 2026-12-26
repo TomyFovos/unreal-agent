@@ -25,9 +25,12 @@ func TestPurposeQueueAdmitsEligibleReviewBeforeBlockedWorker(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
 		tree, total, perParent int
+		modelOverride          bool
 	}{
-		{"purpose-in-limited-tree", 2, 1, 0},
-		{"parent-in-unlimited-tree", 0, 0, 1},
+		{"purpose-in-limited-tree", 2, 1, 0, false},
+		{"parent-in-unlimited-tree", 0, 0, 1, false},
+		{"purpose-with-explicit-model", 2, 1, 0, true},
+		{"parent-with-explicit-model", 0, 0, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -59,22 +62,30 @@ func TestPurposeQueueAdmitsEligibleReviewBeforeBlockedWorker(t *testing.T) {
 					{ID: "review", Role: "worker", MaxActive: 1},
 				}, nil
 			}
-			resolve := func(_ context.Context, _ *host.Session, _ string, tmpl sub.Template, _ *sub.RuntimeRequest) (sub.Template, error) {
+			resolve := func(_ context.Context, _ *host.Session, _ string, tmpl sub.Template, req *sub.RuntimeRequest) (sub.Template, error) {
+				if req != nil {
+					tmpl.Runtime = []byte(`{"Provider":{"provider":"fake","model":{"id":"other-model"}},"ReasoningEffort":"low"}`)
+				}
 				return tmpl, nil
 			}
-			start := func(id inbox.ID, purpose, task string) operation.ID {
+			start := func(id inbox.ID, purpose, task string, req *sub.RuntimeRequest) operation.ID {
 				t.Helper()
 				opt := sub.StartOptions{PurposeID: purpose, Purposes: roles}
-				if _, err := sub.StartChildWithOptions(t.Context(), parent, parent.Generation, id, "*", task, sub.BriefFields{}, templates, nil, resolve, opt, true); err != nil {
+				if _, err := sub.StartChildWithOptions(t.Context(), parent, parent.Generation, id, "*", task, sub.BriefFields{}, templates, req, resolve, opt, true); err != nil {
 					t.Fatal(err)
 				}
 				return sub.StartOperationID(parent.ID, id)
 			}
-			first := start("first", "implement", "wait")
+			first := start("first", "implement", "wait", nil)
 			if !ledgerHandle(t, parent, first).Started {
 				t.Fatal("initial worker did not start")
 			}
-			second := start("second", "implement", "finish")
+			// An explicit model must compete for the same slot as the default.
+			var requested *sub.RuntimeRequest
+			if tc.modelOverride {
+				requested = &sub.RuntimeRequest{Provider: "fake", Model: "other-model", Effort: "low"}
+			}
+			second := start("second", "implement", "finish", requested)
 			stillQueued := func() {
 				t.Helper()
 				if handle := ledgerHandle(t, parent, second); handle.Started || handle.QueuedAhead == nil {
@@ -82,7 +93,7 @@ func TestPurposeQueueAdmitsEligibleReviewBeforeBlockedWorker(t *testing.T) {
 				}
 			}
 			stillQueued()
-			reviewer := start("review", "review", "finish")
+			reviewer := start("review", "review", "finish", nil)
 			if op := awaitTerminalChild(t, parent, reviewer); op.Status != operation.StatusCompleted {
 				t.Fatalf("review failed: %v", op.Status)
 			}
@@ -91,8 +102,20 @@ func TestPurposeQueueAdmitsEligibleReviewBeforeBlockedWorker(t *testing.T) {
 			if op := awaitTerminalChild(t, parent, first); op.Status != operation.StatusCanceled {
 				t.Fatalf("holder status: %v", op.Status)
 			}
-			if op := awaitTerminalChild(t, parent, second); op.Status != operation.StatusCompleted {
+			op := awaitTerminalChild(t, parent, second)
+			if op.Status != operation.StatusCompleted {
 				t.Fatalf("worker not released: %v", op.Status)
+			}
+			plan, err := sub.DecodePlan(op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := plan.Configuration
+			if c.PurposeID != "implement" || c.PurposeMaxActive != tc.total || c.PurposeMaxPerParent != tc.perParent {
+				t.Fatal("lost purpose or admission limits after queue release")
+			}
+			if requested != nil && (plan.RuntimeOverride == nil || *plan.RuntimeOverride != *requested) {
+				t.Fatal("lost explicit runtime request on queue release")
 			}
 		})
 	}

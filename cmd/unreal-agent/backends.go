@@ -100,7 +100,7 @@ func (h modelUI) providers(ctx context.Context) []modelcatalog.Provider {
 	ids = slices.Compact(ids)
 	var out []modelcatalog.Provider
 	for _, id := range ids {
-		if id == loginProvider || buildfeatures.Disabled(id) {
+		if id == loginProvider || buildfeatures.Disabled(id) || h.connections.missingProfile(id) {
 			continue
 		}
 		if _, err := h.runtime.ProviderRuntime(id); err != nil {

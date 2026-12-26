@@ -18,8 +18,12 @@ func TestCommandPanelGroupsOptionsBelowNotifications(t *testing.T) {
 				exportFrameBounds(t, f, size[0], size[1])
 				text := sgrRE.ReplaceAllString(frameText(f), "")
 				notice := strings.Index(text, "保存結果")
-				start := strings.Index(text, theme.symbol("─", "-")+" コマンド ")
-				item := strings.Index(text, theme.symbol("▶", "*")+" /display")
+				start := strings.Index(text, "コマンド ")
+				marker := theme.symbol("▶", "*") + " "
+				if theme.Depth == ColorTrue && !theme.Plain && !theme.NoColor {
+					marker = "▌  "
+				}
+				item := strings.Index(text, marker+"/display")
 				if notice < 0 || start <= notice || item <= start || !strings.Contains(text[item:], "モデルの表示名") {
 					t.Fatalf("wrong panel order in %v %v\n%s", view, size, text)
 				}
@@ -37,10 +41,10 @@ func TestPickerPanelHidesChatAndRestoresCursor(t *testing.T) {
 	u.Input, u.Cursor = "draft", 3
 	f := RenderFrame(s, u, 80, 24)
 	r.Draw(f)
-	u.Picker = &Picker{Kind: "login", Title: "接続名", Hint: "Enter 次へ　Esc 戻る", Options: []string{"新規▏"}}
+	u.Picker = &Picker{Kind: "login", Title: "接続先の表示名", keys: advanceKeys, Options: []string{"新規▏"}}
 	p := RenderFrame(s, u, 80, 24)
 	text := frameText(p)
-	if strings.Contains(text, "draft") || strings.Contains(text, "Ask, or") || !strings.Contains(text, "─ 接続名 ") || strings.Count(text, "▏") != 1 || strings.Count(text, "Enter") != 1 {
+	if strings.Contains(text, "draft") || strings.Contains(text, "Input or /") || !strings.Contains(text, "/login › 接続先の表示名 ") || strings.Count(text, "▏") != 1 || strings.Count(text, "Enter") != 1 {
 		t.Fatal("picker and chat competed for input", text)
 	}
 	if paint := r.Draw(p); !strings.HasPrefix(paint, "\x1b[?25l") || strings.Contains(paint, "\x1b[?25h") {

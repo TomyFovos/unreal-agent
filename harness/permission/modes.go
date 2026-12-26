@@ -51,7 +51,7 @@ func (m Mode) Label() string {
 // Decision is canonical evidence, not a transferable permission credential.
 type Decision struct {
 	Mode  Mode
-	State string // pending, read_only, allow_once, full_access, denied, timeout, canceled, revoked
+	State string // pending, read_only, allow_once, allow_session, full_access, denied, timeout, canceled, revoked
 }
 type Request struct {
 	ID, Tool, Scope string
@@ -64,10 +64,14 @@ type Request struct {
 	// it runs in every mode, as Codex runs its known-safe commands, with the
 	// maximum's permission to start the process.
 	ReadOnlyCommand bool
+	// RememberKey is the trusted, canonical operation digest. Scope is display
+	// text only: it can be truncated and is never a basis for future access.
+	RememberKey string `json:"-"`
 }
 type Pending struct {
 	ID, Tool, Scope string
 	Deadline        time.Time
+	CanRemember     bool `json:",omitzero"`
 }
 
 // Approval records a request that actually waited for a decision.
@@ -84,6 +88,7 @@ type ModeSnapshot struct {
 	SelectedMode Mode
 	Revision     uint64
 	Pending      []Pending
+	Remembered   int `json:",omitzero"`
 }
 type Permit struct {
 	Context  context.Context
@@ -110,6 +115,7 @@ type Controller struct {
 	revision          uint64
 	timeout           time.Duration
 	pending           map[string]*pendingApproval
+	remembered        map[grantIdentity]struct{}
 	active            map[string]context.CancelFunc
 	changed           chan struct{}
 	lease             string
@@ -150,6 +156,7 @@ func (c *Controller) stopLocked() {
 		return
 	}
 	c.stopped = true
+	clear(c.remembered)
 	c.revokeLocked("canceled")
 	c.lease = ""
 	clear(c.observers)
@@ -207,9 +214,11 @@ func (c *Controller) Watch() (ModeSnapshot, <-chan struct{}) {
 	s := ModeSnapshot{Enabled: true, Mode: c.mode, SelectedMode: c.mode, Stopped: c.ctx.Err() != nil, Revision: c.revision}
 	if s.Stopped {
 		s.Mode = ReadOnly
+	} else {
+		s.Remembered = len(c.remembered)
 	}
 	for _, p := range c.pending {
-		s.Pending = append(s.Pending, Pending{ID: p.request.ID, Tool: p.request.Tool, Scope: p.request.Scope, Deadline: p.deadline})
+		s.Pending = append(s.Pending, p.view())
 	}
 	sort.Slice(s.Pending, func(i, j int) bool { return s.Pending[i].ID < s.Pending[j].ID })
 	return s, c.changed
@@ -292,6 +301,10 @@ func (c *Controller) request(ctx context.Context, r Request) (<-chan Permit, *Pe
 	case FullAccess:
 		result <- c.permitLocked(ctx, r, "full_access", c.maximum)
 	case Ask:
+		if _, allowed := c.remembered[grantIdentity{r.Tool, r.RememberKey}]; allowed {
+			result <- c.permitLocked(ctx, r, "allow_session", c.maximum)
+			return result, nil
+		}
 		p := &pendingApproval{request: r, ctx: ctx, result: result}
 		c.pending[r.ID] = p
 		waitCtx, stop := context.WithCancel(ctx)
@@ -317,7 +330,8 @@ func (c *Controller) request(ctx context.Context, r Request) (<-chan Permit, *Pe
 		c.notifyLocked()
 		if c.RecordApproval != nil {
 			c.approvalRecords.Add(1)
-			return result, &Pending{ID: r.ID, Tool: r.Tool, Scope: r.Scope, Deadline: p.deadline}
+			view := p.view()
+			return result, &view
 		}
 	default:
 		result <- c.denied(c.mode, "denied")
@@ -403,7 +417,11 @@ func (c *Controller) SetMode(key string, rev uint64, mode Mode) error {
 	if !c.validControl(key, rev) || !mode.Valid() {
 		return ErrControl
 	}
+	if c.mode == mode {
+		return nil
+	}
 	c.lease = key
+	clear(c.remembered)
 	c.revokeLocked("revoked")
 	c.mode = mode
 	c.notifyLocked()
@@ -413,13 +431,22 @@ func (c *Controller) SetMode(key string, rev uint64, mode Mode) error {
 	return nil
 }
 func (c *Controller) Decide(key string, rev uint64, id string, allow bool) error {
+	return c.decide(key, rev, id, allow, false)
+}
+
+// DecideAndRemember only accepts a live human confirmation of this exact
+// pending request. An agent answering for its child cannot create a grant.
+func (c *Controller) DecideAndRemember(key string, rev uint64, id string) error {
+	return c.decide(key, rev, id, true, true)
+}
+func (c *Controller) decide(key string, rev uint64, id string, allow, remember bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.validControl(key, rev) || c.mode != Ask {
 		return ErrControl
 	}
 	p := c.pending[id]
-	if p == nil {
+	if p == nil || remember && !validRememberKey(p.request.RememberKey) {
 		return ErrControl
 	}
 	if !p.deadline.IsZero() && !time.Now().Before(p.deadline) || p.ctx.Err() != nil {
@@ -429,7 +456,15 @@ func (c *Controller) Decide(key string, rev uint64, id string, allow bool) error
 	c.lease = key
 	result := c.denied(Ask, "denied")
 	if allow {
-		result = c.permitLocked(p.ctx, p.request, "allow_once", c.maximum)
+		state := "allow_once"
+		if remember {
+			if c.remembered == nil {
+				c.remembered = make(map[grantIdentity]struct{})
+			}
+			c.remembered[grantIdentity{p.request.Tool, p.request.RememberKey}] = struct{}{}
+			state = "allow_session"
+		}
+		result = c.permitLocked(p.ctx, p.request, state, c.maximum)
 	}
 	c.finishLocked(p, result)
 	return nil
@@ -447,6 +482,7 @@ func (c *Controller) Follow(mode Mode) error {
 	if c.mode == mode {
 		return nil
 	}
+	clear(c.remembered)
 	c.revokeLocked("revoked")
 	c.mode = mode
 	c.notifyLocked()

@@ -1,0 +1,13 @@
+{
+  "name": "unreal-agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "engines": { "node": ">=18.19.0" },
+  "scripts": { "start": "node desktop.cjs", "test": "node --test" },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/xterm": "6.0.0",
+    "ws": "8.23.4"
+  }
+}

@@ -21,6 +21,8 @@ func Export(ctx context.Context, dir, format string, r Report) (string, error) {
 		ext = "md"
 	} else if strings.EqualFold(format, "csv") {
 		ext = "csv"
+	} else if strings.EqualFold(format, "bundle") {
+		ext = "zip"
 	}
 	return privateexport.Write(ctx, dir, "analysis", ext, data)
 }

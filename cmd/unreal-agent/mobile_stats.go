@@ -79,10 +79,7 @@ type mobileOrchestrationStats struct {
 // mobileStatusStatsData builds the status stats from the snapshot and the
 // live values observed while the app has a chat stream open.
 func mobileStatusStatsData(s tui.Snapshot, live mobileLiveState, now time.Time) *mobileStatusStats {
-	stats := &mobileStatusStats{}
-	if s.Selection != nil && s.Selection.ContextWindow > 0 {
-		stats.ContextWindow = s.Selection.ContextWindow
-	}
+	stats := &mobileStatusStats{ContextWindow: s.CurrentContextWindow()}
 	if current := s.CurrentStatistics(); current != nil {
 		if input, known := current.ContextInput(); known {
 			value := float64(input)
@@ -244,7 +241,10 @@ func mobileOrchestrationStatsFor(row viewer.Row) *mobileOrchestrationStats {
 	stats := &mobileOrchestrationStats{}
 	known := false
 	latest := row.LastUsage
-	if latest.Known && latest.Input > 0 && !slices.Contains(latest.Unknown, llm.UsageInput) {
+	if row.LastContext.Known {
+		stats.Input = row.LastContext.Input
+		known = true
+	} else if latest.Known && latest.Input > 0 && !slices.Contains(latest.Unknown, llm.UsageInput) {
 		stats.Input = latest.Input
 		known = true
 	}

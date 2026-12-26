@@ -236,7 +236,7 @@ func TestPurposeEditorRunSaveThenExplicitApply(t *testing.T) {
 	wait("入力待ち")
 	text("/model")
 	key("enter")
-	wait("オーケストレーション設定")
+	wait("オーケストレーション")
 	for range 4 {
 		key("down")
 	}
@@ -249,7 +249,7 @@ func TestPurposeEditorRunSaveThenExplicitApply(t *testing.T) {
 	key("right")
 	text("1")
 	text("s")
-	wait("保存して次のターン")
+	wait("保存して次の応答")
 	key("enter")
 	wait("保存しました")
 	select {
@@ -275,7 +275,7 @@ func TestPurposeEditorRunSaveThenExplicitApply(t *testing.T) {
 	text("s")
 	key("down")
 	key("enter")
-	wait("次のターンのモデル")
+	wait("次の応答から指定したモデル")
 	select {
 	case choice := <-selections:
 		if choice.RequestID == "" || choice.Effort != "high" || choice.Provider != "openai-codex" || choice.Model != "m0" {
@@ -345,7 +345,7 @@ func TestPurposeMainShortcutConfirmsAndRechecksSnapshot(t *testing.T) {
 	e.key(Key{Name: "down"}, 24)
 	e.key(Key{Name: "enter"}, 24)
 	e.accept(<-updates)
-	if len(calls) != 1 || <-calls != "compat-team" || strings.Contains(e.message, "selection_unavailable") || !strings.Contains(e.message, "保存済み") {
+	if len(calls) != 1 || <-calls != "compat-team" || strings.Contains(e.message, "selection_unavailable") || !strings.Contains(e.message, "設定を保存しましたが、モデルの切替に失敗しました。") {
 		t.Fatal("implicit fallback or raw diagnostics", e.message)
 	}
 }
@@ -430,15 +430,15 @@ func TestModelProviderMenuSkipsUnusedCatalogExceptExplicitRefresh(t *testing.T) 
 	wait("入力待ち")
 	keys <- Key{Text: "/model"}
 	keys <- Key{Name: "enter"}
-	wait("オーケストレーション設定")
+	wait("オーケストレーション")
 	if got := <-called; got != "providers" {
 		t.Fatal("first request", got)
 	}
 	keys <- Key{Name: "escape"}
-	waitFor(t, func() bool { return !strings.Contains(out.text(), "オーケストレーション設定") })
+	waitFor(t, func() bool { return !strings.Contains(out.text(), "オーケストレーション") })
 	keys <- Key{Text: "/model refresh"}
 	keys <- Key{Name: "enter"}
-	wait("オーケストレーション設定")
+	wait("オーケストレーション")
 	if len(called) != 2 || <-called != "refresh" || <-called != "providers" {
 		t.Fatal("refresh must rediscover before listing providers")
 	}

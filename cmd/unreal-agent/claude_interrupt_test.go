@@ -193,7 +193,7 @@ func TestClaudeStopMainKeepsTUIResponsive(t *testing.T) {
 					t.Error("TUI did not stop")
 				}
 			}()
-			waitInteractive(t, func() bool { return strings.Contains(out.text(), "Ask") })
+			waitInteractive(t, func() bool { return strings.Contains(out.text(), "Input or /") })
 			keys <- tui.Key{Text: "Run the long command."}
 			keys <- tui.Key{Name: "enter"}
 			waitInteractive(t, func() bool { _, err := os.Stat(marker); return err == nil })

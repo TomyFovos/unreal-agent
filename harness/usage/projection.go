@@ -18,6 +18,7 @@ type Projection struct {
 	Session
 	all                                                       WindowBuilder
 	pending                                                   map[session.TurnID]*pendingUsage
+	replyCalls                                                map[string]int
 	recent                                                    []Sample
 	recentFirst, cutoff, dropped, firstResponse, firstPending time.Time
 	knownSpend                                                map[spendKey]time.Time
@@ -102,6 +103,17 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func (p *Projection) ObserveHost(at time.Time, h sessionstore.HostRecord) bool {
+	if h.Kind == sessionstore.HostReply {
+		s, ok := p.Reply(at, h.Reply)
+		if ok {
+			if p.replyCalls == nil {
+				p.replyCalls = make(map[string]int)
+			}
+			p.replyCalls[s.Provider] += s.Calls
+			p.addFinal(s)
+		}
+		return ok
+	}
 	turn, s, ok := p.Host(at, h)
 	if !ok {
 		return false
@@ -143,6 +155,11 @@ func (p *Projection) ObserveResponse(at time.Time, r sessionstore.ModelResponse)
 			}
 		}
 	}
+	p.addFinal(s)
+	return s, true
+}
+
+func (p *Projection) addFinal(s Sample) {
 	p.firstResponse = earlier(p.firstResponse, s.At)
 	if s.Charge != nil && s.Charge.Charged != nil && s.Charge.Currency != "" && !s.At.IsZero() {
 		if p.knownSpend == nil {
@@ -156,7 +173,6 @@ func (p *Projection) ObserveResponse(at time.Time, r sessionstore.ModelResponse)
 		p.recent = append(p.recent, s)
 		p.recentFirst = earlier(p.recentFirst, s.At)
 	}
-	return s, true
 }
 
 func (p *Projection) HasChargeValues() bool {
@@ -184,6 +200,17 @@ func (p *Projection) Calls(yield func(provider string, calls int) bool) {
 		}
 	}
 }
+
+// WorkingCalls keeps a separate answer to a person outside the budget for
+// the delegated task. The usage ledger still includes both kinds of call.
+func (p *Projection) WorkingCalls(yield func(provider string, calls int) bool) {
+	for provider, calls := range p.Calls {
+		if work := calls - p.replyCalls[provider]; work > 0 && !yield(provider, work) {
+			return
+		}
+	}
+}
+
 func (p *Projection) NeedsHistory(cutoff time.Time) bool {
 	return !p.dropped.IsZero() && !p.dropped.Before(cutoff)
 }

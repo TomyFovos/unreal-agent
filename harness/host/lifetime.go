@@ -137,6 +137,7 @@ func (s *Session) clearStoppedHistory() {
 	s.remoteOperations = nil
 	s.submissions = nil
 	s.historyState = HistoryState{}
+	s.questions = nil
 	s.historyBackground = nil
 	s.historyCopy = historyCopyIndex{}
 	s.historyReceipts = nil

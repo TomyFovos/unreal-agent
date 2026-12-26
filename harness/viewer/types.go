@@ -68,12 +68,19 @@ const (
 )
 
 type Child struct {
-	Launch    LaunchState `json:",omitzero"`
-	handle    operation.ID
-	rework    uint64
-	ID        session.ID
-	Label     string
-	Selection *sessionstore.RuntimeSelection
+	// The delegation's actual, frozen role and concurrency policy, not
+	// inferred from its model or from the number of observed siblings.
+	PurposeID             string      `json:",omitzero"`
+	Layer                 string      `json:",omitzero"`
+	PurposeMaxActive      int         `json:",omitzero"`
+	PurposeMaxPerParent   int         `json:",omitzero"`
+	ParentApprovalPending bool        `json:",omitzero"`
+	Launch                LaunchState `json:",omitzero"`
+	handle                operation.ID
+	rework                uint64
+	ID                    session.ID
+	Label                 string
+	Selection             *sessionstore.RuntimeSelection
 }
 type ChildDecoder func(session.ID, operation.Operation) (Child, bool, error)
 
@@ -114,6 +121,15 @@ type Usage struct {
 	Unknown         []llm.UsageField `json:",omitzero"`
 	Responses       int
 }
+
+// CallContext is the final call within a response. A provider may charge
+// several calls together, so LastUsage.Input can be considerably larger.
+type CallContext struct {
+	Input  int64
+	Known  bool
+	Window int64
+}
+
 type Duration struct {
 	Known bool
 	Value time.Duration
@@ -128,6 +144,13 @@ type OperationRow struct {
 	Sequence sessionstore.Sequence // last observed canonical status, if known
 }
 type Row struct {
+	// The delegation's actual, frozen role and concurrency policy, not
+	// inferred from its model or from the number of observed siblings.
+	PurposeID             string                         `json:",omitzero"`
+	Layer                 string                         `json:",omitzero"`
+	PurposeMaxActive      int                            `json:",omitzero"`
+	PurposeMaxPerParent   int                            `json:",omitzero"`
+	ParentApprovalPending bool                           `json:",omitzero"`
 	Selection             *sessionstore.RuntimeSelection `json:",omitzero"`
 	ObservedModel         string                         `json:",omitzero"`
 	ProjectInstructions   *projectinstructions.Metadata
@@ -165,6 +188,7 @@ type Row struct {
 	NeedsResync bool
 	Problem     string
 	LastUsage   Usage
+	LastContext CallContext `json:",omitzero"`
 	// OutputTPS is the latest measured speed, using provider or Host timing.
 	OutputTPS      float64 `json:",omitzero"`
 	OutputTPSKnown bool    `json:",omitzero"`

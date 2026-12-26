@@ -109,7 +109,7 @@ func (c matrixCell) labelFor(u UIState, width int) string {
 	case v.Model == "":
 		return "+ 追加"
 	}
-	name := u.displayNames[v.Model]
+	name := modelAlias(u.displayNames, v.Model)
 	if name == "" {
 		name = c.label
 	}
@@ -147,7 +147,7 @@ func (c matrixCell) labelFor(u UIState, width int) string {
 		mark = "! " + mark
 	}
 	mode := " " + choiceMode(v)
-	if suffix := compatibleEffortSuffix(v.Provider, v.Effort); suffix != "" && u.displayNames[v.Model] != "" && !v.Fast {
+	if suffix := compatibleEffortSuffix(v.Provider, v.Effort); suffix != "" && modelAlias(u.displayNames, v.Model) != "" && !v.Fast {
 		mode = suffix
 	}
 	if v.AllowFallback && !c.inherited {
@@ -205,7 +205,7 @@ func renderPurposeMatrix(u UIState, l layout, view ViewMode) Frame {
 	note := func(s string, st style) { add(l.gutter("", "", textLine(tail(s, l.width-2, u.Theme), st))) }
 	// Preserve the selected row even if the terminal is only a few lines tall.
 	if l.height >= 3 {
-		note(p.Title, strong)
+		add(panelHeading(p, u.Theme, l.width, true))
 	}
 	if l.height >= 2 {
 		heading := padCell("役割", roleWidth, meta)
@@ -229,10 +229,10 @@ func renderPurposeMatrix(u UIState, l layout, view ViewMode) Frame {
 	// Keep the hint, instructions and controls outside the scrolling rows.
 	footer := p.Footer
 	if l.width < 68 {
-		footer = []string{"Enter モデル　←→ 候補　B 自動切替　S 保存", "L 親・上限　R レビュー　P ひな形　? 操作"}
+		footer = []string{"←→ 候補　B 自動切替の許可・解除　S 保存", "L 親・並列数　R レビュー担当　P テンプレート　? 操作一覧"}
 	}
 	if l.width < 44 {
-		footer = []string{"Enter 選択　←→ 候補　S 保存", "L 親　R レビュー　B 自動　? 操作"}
+		footer = []string{"←→ 候補　S 保存", "L 親　R レビュー　B 自動　? 操作"}
 	}
 	footer = footer[:min(len(footer), max(0, bottom-3))]
 	details := []string{m.rows[selected].cells[column].detail(l.width - 2)}

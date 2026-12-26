@@ -74,9 +74,9 @@ func TestMainAgentTextShowsInBackgroundTurns(t *testing.T) {
 	}
 }
 
-// A real Host's history gives the same answer to the chat, to /copy and to
-// the folded run it sends with a page: whichever item a page starts at, the
-// folded rows match those of the whole history.
+// Chat folds work between user inputs; /copy still returns the messages.
+// A page includes the Host's contiguous run crossing its start, but not
+// runs hidden behind older, unloaded replies.
 func TestBackgroundTextAgreesAcrossChatCopyAndHostPages(t *testing.T) {
 	t.Parallel()
 	client, through, _ := copySessionFixture(t, func(add func(sessionstore.ItemKind, any)) {
@@ -140,10 +140,10 @@ func TestBackgroundTextAgreesAcrossChatCopyAndHostPages(t *testing.T) {
 	chat := chatText(full.Snapshot(), u, 120)
 	private := []string{"準備できました", "child-a の進捗", "child-a の完了報告", "child-b の質問", "child-b の完了報告"}
 	inOrder(t, chat,
-		"▎ 認証のテストを任せて", "┄ 裏の作業  1ターン · ツール1回", "● 実装統括に渡しました。", "SubagentStart",
-		"┄ 裏の作業  2ターン · ツール3回 · 報告 [A]", "● 子の報告を受け入れました。",
-		"▎ なぜ今1本なのか", "┄ 裏の作業  1ターン · ツール1回 · 報告 [B]", "● 少ない主な原因は、週の枠が残り少ないことです。",
-		"┄ 裏の作業  1ターン · ツール2回 · 報告 [B]", "● 【報告】終わりました。")
+		"▎ 認証のテストを任せて", "▷ 裏の作業  3ターン · ツール4回 · 報告 [A]", "● 実装統括に渡しました。", "SubagentStart",
+		"● 子の報告を受け入れました。",
+		"▎ なぜ今1本なのか", "▷ 裏の作業  2ターン · ツール3回 · 報告 [B]", "● 少ない主な原因は、週の枠が残り少ないことです。",
+		"● 【報告】終わりました。")
 	for _, hidden := range append([]string{"Bash", "Read"}, private...) {
 		if strings.Contains(chat, hidden) {
 			t.Fatalf("folded detail %q shown:\n%s", hidden, chat)
@@ -167,12 +167,16 @@ func TestBackgroundTextAgreesAcrossChatCopyAndHostPages(t *testing.T) {
 		var rows []string
 		for _, line := range strings.Split(text, "\n") {
 			if strings.Contains(line, "裏の作業") {
-				rows = append(rows, line)
+				// A prefix from an older page has no loaded details. Compare
+				// the full summary independently of its disclosure control.
+				rows = append(rows, strings.Replace(line, "▷ 裏の作業", "┄ 裏の作業", 1))
 			}
 		}
 		return rows
 	}
-	want := folded(chat)
+	if len(folded(chat)) != 2 {
+		t.Fatal(chat)
+	}
 	for first := sessionstore.Sequence(2); first <= through; first++ {
 		page, err := owner.InspectBefore(through+1, int(through-first+1))
 		if err != nil {
@@ -183,8 +187,22 @@ func TestBackgroundTextAgreesAcrossChatCopyAndHostPages(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := folded(chatText(tail.Snapshot(), u, 120))
-		if len(got) > len(want) || !slices.Equal(got, want[len(want)-len(got):]) {
-			t.Fatalf("page from %d (prefix %+v):\n%q\nwant the end of\n%q", first, page.History.WorkPrefix, got, want)
+		// Reconstruct the complete crossing run from canonical entries
+		// independently of the Host's prefix bookkeeping.
+		expected := full.Snapshot()
+		begin := 0
+		for i, e := range expected.Entries {
+			if e.Sequence >= first {
+				break
+			}
+			if e.Role == "you" || e.Role == "agent" && e.Text != "" {
+				begin = i + 1
+			}
+		}
+		expected.Entries = expected.Entries[begin:]
+		want := folded(chatText(expected, u, 120))
+		if !slices.Equal(got, want) {
+			t.Fatalf("page from %d (prefix %+v):\n%q\nwant\n%q", first, page.History.WorkPrefix, got, want)
 		}
 	}
 }

@@ -49,11 +49,12 @@ func viewPicker(mode ViewMode, width int) *Picker {
 		p.Options = append(p.Options, "Split")
 		p.Views = append(p.Views, ViewSplit)
 	} else {
-		p.Hint = "Split requires 120 columns"
+		p.Hint = "Split は120列以上で利用できます。"
 	}
 	for i, v := range p.Views {
 		if v == mode.effective(width) {
 			p.Selection = i
+			p.applied = i + 1
 		}
 	}
 	return p

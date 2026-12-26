@@ -266,8 +266,49 @@ func runLoginCLI(ctx context.Context, id string) error {
 	defer tty.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
-	if err := cmd.Run(); err != nil {
+	var forward loginForward
+	if desktopConnected() {
+		forward = beginDesktopLogin
+	}
+	if err := runLoginProcess(ctx, name, cmd, forward); err != nil {
 		return errors.New(name + " のログインが完了しませんでした。/login で再試行できます")
 	}
 	return nil
+}
+
+type loginForward func(context.Context, string) (end func(), forwarded bool)
+
+// A remote loopback address is not the browser's loopback address.
+// Ask the official CLI for device login unless the desktop has already
+// reserved the Codex callback. Claude's own login handles pasted codes.
+// Keep all CLI input and output on the TTY, never in the bridge or Host.
+func runLoginProcess(ctx context.Context, name string, cmd *exec.Cmd, forward loginForward) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if forward != nil || remoteLoginTerminal() {
+		switch name {
+		case "codex":
+			forwarded := false
+			if forward != nil {
+				var end func()
+				end, forwarded = forward(ctx, name)
+				if end != nil {
+					defer end()
+				}
+			}
+			if !forwarded {
+				cmd.Args = append(cmd.Args, "--device-auth")
+			}
+		case "copilot":
+			cmd.Args = append(cmd.Args, "--device-code")
+		}
+	}
+	return cmd.Run()
+}
+
+func remoteLoginTerminal() bool {
+	return os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_CLIENT") != "" ||
+		os.Getenv("SSH_TTY") != "" || os.Getenv("SBX_CRED_OPENAI_MODE") != "" ||
+		os.Getenv("SANDBOX_EGRESS_PROXY") != ""
 }

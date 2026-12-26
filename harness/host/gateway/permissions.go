@@ -66,6 +66,10 @@ func servePermissions(w http.ResponseWriter, r *http.Request, c Config) {
 		}
 	case "set_mode":
 		err = control.SetMode(p.Lease, p.Expected, p.Mode)
+	case "remember":
+		err = control.DecideAndRemember(p.Lease, p.Expected, p.Operation)
+	case "forget":
+		err = control.Forget(p.Lease, p.Expected)
 	case "decide":
 		err = control.Decide(p.Lease, p.Expected, p.Operation, p.Allow)
 	default:
@@ -89,6 +93,10 @@ func validPermissionRequest(p permission.ControlRequest) bool {
 	switch p.Action {
 	case "set_mode":
 		return p.Mode.Valid() && p.Operation == "" && !p.Allow
+	case "remember":
+		return p.Mode == "" && p.Operation != "" && !p.Allow
+	case "forget":
+		return p.Mode == "" && p.Operation == "" && !p.Allow
 	case "decide":
 		return p.Mode == "" && p.Operation != ""
 	}

@@ -45,7 +45,10 @@ const subagentUsage = `usage: unreal-agent subagent COMMAND
   model set --role ROLE --provider ID --model ID [--effort LEVEL] [--fast on|off] [--all-sessions]
   model set --role ROLE --fast on|off [--all-sessions]
                                          save settings for the calling Session
-  purposes                               list available purposes for this caller
+  providers                              list registered API connection IDs and model IDs
+  purposes [--all] [--count N]           list available purposes. --all explains exclusions.
+                                         --count N checks N concurrent starts from this parent.
+                                         Keep --purpose-id with --model for purpose limits.
   start [--purpose-id ID] [--work-id ID] [--template NAME]
         [--provider ID] [--model ID] [--effort LEVEL] [--task TEXT]
         [--title TEXT] [--purpose TEXT] [--inputs TEXT] [--outputs TEXT]
@@ -87,15 +90,35 @@ func runSubagentCLI(ctx context.Context, args []string, stdin io.Reader, out io.
 	switch args[0] {
 	case "model":
 		return c.model(ctx, args[1:])
-	case "purposes":
-		if len(args) != 1 {
+	case "purposes", "providers":
+		req := modelRequest{Action: "child." + args[0], ID: c.parent}
+		if args[0] == "purposes" {
+			flags.BoolVar(&req.InspectAll, "all", false, "explain unavailable purposes")
+			flags.IntVar(&req.PlannedCount, "count", 0, "planned concurrent starts under this parent")
+			if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+				return errors.New(subagentUsage)
+			}
+			var counted bool
+			flags.Visit(func(f *flag.Flag) {
+				if f.Name == "count" {
+					counted = true
+				}
+			})
+			if counted && req.PlannedCount < 1 {
+				return errors.New("--count must be positive")
+			}
+		} else if len(args) != 1 {
 			return errors.New(subagentUsage)
 		}
-		reply, err := modelExchange(ctx, c.client.Extension, modelRequest{Action: "child.purposes", ID: c.parent})
+		reply, err := modelExchange(ctx, c.client.Extension, req)
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(c.out, reply.ChildPurposes)
+		listing := reply.ChildPurposes
+		if args[0] == "providers" {
+			listing = reply.ChildProviders
+		}
+		_, err = fmt.Fprintln(c.out, listing)
 		return err
 	case "start":
 		template := flags.String("template", "", "child template, defaults to lead or the selected purpose's role")
@@ -481,6 +504,9 @@ func (c subagentCLI) start(ctx context.Context, template, task string, brief sub
 	version, err := c.client.Version(ctx, c.parent)
 	if err != nil {
 		return fmt.Errorf("cannot reach this Session's Host: %w", err)
+	}
+	if purposeID == "" && runtime != nil {
+		fmt.Fprintln(c.out, subagent.UnscopedStartNotice)
 	}
 	input := inbox.ID("cli-start-" + uuid.New().String())
 	if _, err = modelExchange(ctx, c.client.Extension, modelRequest{Action: "child.start", PurposeID: purposeID, WorkID: workID, ID: c.parent, Generation: version.Generation, InputID: input, Template: template, Task: task, Brief: brief, ChildRuntime: runtime}); err != nil {

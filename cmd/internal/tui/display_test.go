@@ -258,16 +258,16 @@ func splitLayout(t *testing.T, width, configured int) layout {
 }
 
 func TestSplitRailWidthComputation(t *testing.T) {
-	// Default split at screen W (l.width = W-1): work = W*3/10, gap = W/10,
+	// Default split at screen W (l.width = W-1): work = max(49, W*3/10), gap = W/10,
 	// chat takes the rest including the 5 separator columns.
 	for _, tc := range []struct{ width, configured, rail, main, text int }{
-		{120, 0, 35, 81, 68},
-		{160, 0, 47, 109, 92},
+		{120, 0, 49, 67, 60},
+		{160, 0, 49, 107, 90},
 		{200, 0, 59, 137, 116},
-		{120, 56, 35, 81, 68},
-		{160, 56, 56, 100, 92},
+		{120, 56, 49, 67, 60},
+		{160, 56, 56, 100, 90},
 		{200, 90, 90, 106, 104},
-		{120, 80, 35, 81, 68},
+		{120, 80, 49, 67, 60},
 	} {
 		l := splitLayout(t, tc.width, tc.configured)
 		if l.rail != tc.rail || l.main != tc.main || l.text != tc.text {
@@ -566,9 +566,9 @@ func TestDisplayWidthCommandTypedInTUI(t *testing.T) {
 	waitFor(t, func() bool { return columns() == 56 })
 	command("/display width default")
 	waitFor(t, func() bool { return columns() == 0 })
-	// from default at 159 (frame width) the rail is 47, so + gives 51
+	// from default at 159 (frame width) the rail is 49, so + gives 53
 	command("/display width +")
-	waitFor(t, func() bool { return columns() == 51 })
+	waitFor(t, func() bool { return columns() == 53 })
 
 	// Out of range and non-numeric values save nothing.
 	for _, bad := range []string{"/display width 23", "/display width 201", "/display width abc", "/display width"} {
@@ -577,7 +577,7 @@ func TestDisplayWidthCommandTypedInTUI(t *testing.T) {
 			text := out.text()
 			return strings.Contains(text, "24 to 200") || strings.Contains(text, "usage:")
 		})
-		if got := columns(); got != 51 {
+		if got := columns(); got != 53 {
 			t.Fatalf("%q changed the saved width to %d", bad, got)
 		}
 	}
@@ -601,20 +601,20 @@ func TestResolveSplitWidthsDefaultsAndAuto(t *testing.T) {
 		chat, gap, work int
 		fallback, sum   bool
 	}{
-		{"default 120", 119, displayConfig{}, 68, 11, 35, false, true},
-		{"default 160", 159, displayConfig{}, 92, 15, 47, false, true},
+		{"default 120", 119, displayConfig{}, 60, 5, 49, false, true},
+		{"default 160", 159, displayConfig{}, 90, 15, 49, false, true},
 		{"default 200", 199, displayConfig{}, 116, 19, 59, false, true},
-		{"chat numeric, gap auto", 159, displayConfig{ChatColumns: 80}, 80, 27, 47, false, true},
-		{"gap numeric, auto chat", 159, displayConfig{GapColumns: intPtr(30), Auto: "chat"}, 77, 30, 47, false, true},
-		{"work numeric, gap auto", 159, displayConfig{WorkPaneColumns: 60}, 92, 2, 60, false, true},
-		{"auto chat (all unset = default)", 159, displayConfig{Auto: "chat"}, 92, 15, 47, false, true},
-		{"auto work (all unset = default)", 159, displayConfig{Auto: "work"}, 92, 15, 47, false, true},
-		{"auto chat with gap numeric", 159, displayConfig{Auto: "chat", GapColumns: intPtr(30)}, 77, 30, 47, false, true},
+		{"chat numeric, gap auto", 159, displayConfig{ChatColumns: 80}, 80, 25, 49, false, true},
+		{"gap numeric, auto chat", 159, displayConfig{GapColumns: intPtr(30), Auto: "chat"}, 75, 30, 49, false, true},
+		{"work numeric, gap auto", 159, displayConfig{WorkPaneColumns: 60}, 90, 4, 60, false, true},
+		{"auto chat (all unset = default)", 159, displayConfig{Auto: "chat"}, 90, 15, 49, false, true},
+		{"auto work (all unset = default)", 159, displayConfig{Auto: "work"}, 90, 15, 49, false, true},
+		{"auto chat with gap numeric", 159, displayConfig{Auto: "chat", GapColumns: intPtr(30)}, 75, 30, 49, false, true},
 		{"auto work with chat numeric", 159, displayConfig{Auto: "work", ChatColumns: 80}, 80, 15, 59, false, true},
 		{"auto gap with chat+work numeric", 159, displayConfig{ChatColumns: 80, WorkPaneColumns: 60}, 80, 14, 60, false, true},
-		{"gap too big: zeroed, auto chat takes rest", 159, displayConfig{Auto: "chat", GapColumns: intPtr(70)}, 107, 0, 47, false, true},
-		{"work too big for gap: fallback to default", 159, displayConfig{WorkPaneColumns: 120}, 92, 15, 47, true, true},
-		{"does not fit: fallback to default", 159, displayConfig{WorkPaneColumns: 200}, 92, 15, 47, true, true},
+		{"gap too big: zeroed, auto chat takes rest", 159, displayConfig{Auto: "chat", GapColumns: intPtr(70)}, 105, 0, 49, false, true},
+		{"work too big for gap: fallback to default", 159, displayConfig{WorkPaneColumns: 120}, 90, 15, 49, true, true},
+		{"does not fit: fallback to default", 159, displayConfig{WorkPaneColumns: 200}, 90, 15, 49, true, true},
 		{"narrow screen default", 99, displayConfig{}, 60, 5, 29, false, true},
 		{"very narrow screen default keeps chat>=1", 40, displayConfig{}, 11, 0, 24, false, false},
 	} {
@@ -820,11 +820,11 @@ func TestDisplayChatGapWorkCommandTypedInTUI(t *testing.T) {
 	}
 	waitFor(t, func() bool { return strings.Contains(out.text(), "入力待ち") })
 
-	// At 160 (frame width 159) the default layout is chat=92 gap=15 work=47.
+	// At 160 (frame width 159) the default layout is chat=90 gap=15 work=49.
 	command("/display chat +")
-	waitFor(t, func() bool { return loadDisplay(path).config.ChatColumns == 96 })
+	waitFor(t, func() bool { return loadDisplay(path).config.ChatColumns == 94 })
 	command("/display chat -")
-	waitFor(t, func() bool { return loadDisplay(path).config.ChatColumns == 92 })
+	waitFor(t, func() bool { return loadDisplay(path).config.ChatColumns == 90 })
 	command("/display gap 30")
 	waitFor(t, func() bool {
 		c := loadDisplay(path).config
@@ -834,11 +834,11 @@ func TestDisplayChatGapWorkCommandTypedInTUI(t *testing.T) {
 	waitFor(t, func() bool { return loadDisplay(path).config.Auto == "chat" })
 	command("/display work auto")
 	waitFor(t, func() bool { return loadDisplay(path).config.Auto == "work" })
-	// gap 30 stayed; chat fixed at its actual 77 when auto left it
-	// (159-5-30-47 with work at the 47 default share).
+	// gap 30 stayed; chat fixed at its actual 75 when auto left it
+	// (159-5-30-49 with work at the 49 default share).
 	waitFor(t, func() bool {
 		c := loadDisplay(path).config
-		return c.ChatColumns == 77 && c.GapColumns != nil && *c.GapColumns == 30
+		return c.ChatColumns == 75 && c.GapColumns != nil && *c.GapColumns == 30
 	})
 	command("/display chat default")
 	waitFor(t, func() bool { return loadDisplay(path).config.ChatColumns == 0 })
@@ -855,14 +855,14 @@ func TestDisplayChatGapWorkCommandTypedInTUI(t *testing.T) {
 		}
 	}
 	// /display lists the three settings, actuals and the auto part. After
-	// chat default, unset chat takes the default layout's 92, so the auto
-	// work shows 159-5-92-30 = 32.
+	// chat default, unset chat takes the default layout's 90, so the auto
+	// work shows 159-5-90-30 = 34.
 	command("/display")
 	keys <- Key{Name: "end"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
 		text := out.text()
-		return strings.Contains(text, "gap = 30") && strings.Contains(text, "auto = work") && strings.Contains(text, "work=32")
+		return strings.Contains(text, "gap = 30") && strings.Contains(text, "auto = work") && strings.Contains(text, "work=34")
 	})
 }
 

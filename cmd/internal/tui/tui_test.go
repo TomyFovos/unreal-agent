@@ -191,7 +191,7 @@ func TestSubmitRetryAndControlUseSeparateChannels(t *testing.T) {
 	waitFor(t, func() bool { return strings.Contains(out.text(), "入力待ち") })
 	command := func(s string) { keys <- Key{Text: s}; keys <- Key{Name: "enter"} }
 	command("hello")
-	waitFor(t, func() bool { return strings.Contains(out.text(), "重複して送信されません") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "/retry で再送できます。") })
 	command("/retry")
 	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.inputs) == 2 })
 	waitFor(t, func() bool {
@@ -199,7 +199,7 @@ func TestSubmitRetryAndControlUseSeparateChannels(t *testing.T) {
 		// Old output may still contain an earlier command menu; require the
 		// current screen to leave both the command menu and pending request.
 		value := out.text()
-		return strings.Contains(value, "› Ask, or type / for commands") && !strings.Contains(value, "^C stop session") && !strings.Contains(value, "^C cancel waiting")
+		return strings.Contains(value, "› Input or /") && !strings.Contains(value, "^C stop session") && !strings.Contains(value, "Ctrl+C 待機を中止")
 	})
 	if strings.Contains(out.rawText(), "input committed") {
 		t.Fatal("ACK must not become a display notification")

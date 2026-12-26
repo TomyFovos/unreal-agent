@@ -21,21 +21,20 @@ func TestHeaderBandsOrderAndOmission(t *testing.T) {
 	s.Selection.Effort = "max"
 	s.Permissions = permission.ModeSnapshot{Enabled: true, Mode: permission.FullAccess}
 	u.Parent = &viewer.Row{Elapsed: viewer.Duration{Known: true, Value: 7*time.Hour + 45*time.Minute}, Usage: viewer.Usage{Known: true, Input: 144_000_000, Output: 739_000}}
-	parts := []string{"[long-session-name]", "[入力待ち 7h45m]", "[Full Access]", "[Claude Opus 5.5 · max]"}
-	full := strings.Join(parts, " ")
-	if got := header(s, u, layout{width: 200}).plain(); got != full {
-		t.Fatalf("header=%q, want %q", got, full)
+	left, right := "[long-session-name] │ [Full Access]", "[Claude Opus 5.5/max] │ [入力待ち]"
+	full := header(s, u, layout{width: 200}).plain()
+	want := left + strings.Repeat(" ", 200-textLine(left+right, normal).width()) + right
+	if full != want {
+		t.Fatalf("header=%q, want %q", full, want)
 	}
-	checks := []struct{ want string }{
-		{strings.Join(parts[:3], " ")},
-		{"[long-session-name] [入力待ち] [Full Access]"},
-		{"[long-session-name] [入力待ち] [FULL]"},
-		{"[long-se…on-name] [入力待ち] [FULL]"},
-	}
-	for _, check := range checks {
-		width := textLine(check.want, normal).width()
-		if got := header(s, u, layout{width: width}).plain(); got != check.want {
-			t.Fatalf("width %d: got %q, want %q", width, got, check.want)
+	for _, want := range []string{
+		"[long-session-name] │ [Full Access]  [入力待ち]",
+		"[long-session-name] │ [FULL]  [入力待ち]",
+		"[long-se…on-name] │ [FULL]  [入力待ち]",
+	} {
+		width := textLine(want, normal).width()
+		if got := header(s, u, layout{width: width}).plain(); got != want {
+			t.Fatalf("width %d: got %q, want %q", width, got, want)
 		}
 	}
 	for _, mode := range []permission.Mode{permission.Ask, permission.ReadOnly} {
@@ -45,11 +44,11 @@ func TestHeaderBandsOrderAndOmission(t *testing.T) {
 			short = "RO"
 		}
 		got := header(s, u, layout{width: 31}).plain()
-		if !strings.HasSuffix(got, "["+short+"]") {
+		if !strings.Contains(got, "["+short+"]") || !strings.HasSuffix(got, "[入力待ち]") {
 			t.Fatalf("permission shortcut missing: %q", got)
 		}
 	}
-	for _, gone := range []string{"unreal agent", "Split", "144", "739", "Permissions:", "connected"} {
+	for _, gone := range []string{"unreal agent", "Split", "7h45m", "144", "739", "Permissions:", "connected"} {
 		if strings.Contains(full, gone) {
 			t.Fatalf("header exposes %q", gone)
 		}
@@ -68,15 +67,15 @@ func TestHeaderConnectionReplacesRuntimeBand(t *testing.T) {
 	}{
 		{"connecting", 0, "▸ 接続中", bandWarn},
 		{"disconnected", time.Second, "▸ 再接続中", bandWarn},
-		{"gap/disconnect; resyncing", time.Second, "▸ 再同期中", bandWarn},
+		{"gap/disconnect; resyncing", time.Second, "▸ 状態を再同期中", bandWarn},
 		{"disconnected", 3 * time.Second, "✗ 切断", bandBad},
 	} {
 		s.Connected, s.Status, s.OfflineSince = false, tc.status, u.Now.Add(-tc.offline)
 		got := header(s, u, layout{width: 200})
-		if got.plain() != string(s.ID)+" "+tc.want || strings.Contains(got.plain(), "42s") {
+		if got.plain() != " "+string(s.ID)+strings.Repeat(" ", 198-textLine(string(s.ID)+tc.want, normal).width())+tc.want+" " || strings.Contains(got.plain(), "42s") {
 			t.Fatalf("connection %s: %q", tc.status, got.plain())
 		}
-		if got[len(got)-1].style != visualStyle(tc.role) {
+		if got[len(got)-2].style != (style{fg: tc.role, bg: headerBand}) {
 			t.Fatal("connection has wrong band color", tc.status)
 		}
 	}
@@ -85,10 +84,10 @@ func TestHeaderConnectionReplacesRuntimeBand(t *testing.T) {
 		failure string
 		want    string
 		role    colorRole
-	}{{true, "", "入力待ち 42s", bandNeutral}, {false, "", "▪ 停止", bandNeutral}, {false, "failure", "✗ 失敗", bandBad}} {
+	}{{true, "", "入力待ち", headerBand}, {false, "", "▪ 停止済み", headerBand}, {false, "failure", "✗ 失敗", bandBad}} {
 		s.Connected, s.Running, s.Failure, s.Status = true, tc.running, tc.failure, "connected"
 		got := header(s, u, layout{width: 200})
-		if got.plain() != string(s.ID)+" "+tc.want || got[len(got)-1].style != visualStyle(tc.role) {
+		if got.plain() != " "+string(s.ID)+strings.Repeat(" ", 198-textLine(string(s.ID)+tc.want, normal).width())+tc.want+" " || got[len(got)-2].style != (style{fg: tc.role, bg: headerBand}) {
 			t.Fatal("runtime band", got.plain())
 		}
 	}
@@ -109,7 +108,7 @@ func TestAttentionBandPriorityCountAndZeroRows(t *testing.T) {
 			t.Fatalf("attention=%q, want %q", plainRows(got), want)
 		}
 		f := RenderFrame(s, u, 160, 40)
-		if f.Lines[36] != want || !strings.HasPrefix(f.Lines[37], "─") || f.ConversationHeight != base.ConversationHeight-1 || f.CursorY != base.CursorY {
+		if f.Lines[36] != want || strings.TrimSpace(f.Lines[37]) != "" || f.ConversationHeight != base.ConversationHeight-1 || f.CursorY != base.CursorY {
 			t.Fatal("band is not one row above separator", frameText(f))
 		}
 	}
@@ -180,7 +179,7 @@ func TestAttentionBandMarkdownSummary(t *testing.T) {
 	}
 }
 
-func TestGaugeContextRateColorsAndOmission(t *testing.T) {
+func TestGaugeContextRateAndOmission(t *testing.T) {
 	s, u := statsFixture("claude-code"), plainUI()
 	s.LastGeneration.Tokens.Input = 394_000
 	s.LastGeneration.Tokens.Output = 138
@@ -193,25 +192,29 @@ func TestGaugeContextRateColorsAndOmission(t *testing.T) {
 		stats.Tokens.Output = rate
 		s.SpeedHistory = append(s.SpeedHistory, stats)
 	}
-	context := "コンテキスト ▕█████░░░░░░░▏394k/1m"
-	speed := "速度 ▁▂▃▄▅▆▇▇ ~69.0 tok/s"
-	cache := "キャッシュヒット ▕██████████▏98.00%"
-	for _, want := range []string{
-		cache + " · " + speed + " · " + context,
-		cache + " · 速度 ~69.0 tok/s · " + context,
-		"キャッシュヒット 98.00% · 速度 ~69.0 tok/s · " + context,
-		"キャッシュヒット 98.00% · 速度 ~69.0 tok/s · コンテキスト 394k/1m",
-	} {
-		if got := statisticsBar(s, u, layout{width: textLine(want, normal).width()}).plain(); got != want {
-			t.Fatalf("gauge got %q, want %q", got, want)
+	context := "コンテキスト ████░░░░░░     394k/1m"
+	speed := "速度 ▁▂▃▄▅▆▇▇  ~69.0 tok/s"
+	cache := "キャッシュヒット █████████▊  98.0%"
+	for _, width := range []int{44, 79, 80, 103, 104, 119, 120, 300} {
+		got := statisticsBar(s, u, makeLayout(width, 24)).plain()
+		left, right := "  98.0%     ~69.0 tok/s", "394k/1m"
+		if width >= 80 {
+			left = " " + cache + "   " + speed
 		}
-	}
-	if got := statisticsBar(s, u, layout{width: 300}).plain(); strings.Contains(got, "累計") || got != cache+" · "+speed+" · "+context {
-		t.Fatal("wide gauge must omit totals", got)
+		if width >= 104 {
+			right = context
+		}
+		if width >= 120 {
+			left = " " + cache + "     " + speed
+		}
+		want := left + strings.Repeat(" ", width-2-textLine(left+right, normal).width()) + right
+		if got != want {
+			t.Fatalf("width %d gauge got %q, want %q", width, got, want)
+		}
 	}
 	s.Selection.ContextWindow = 0
 	got := statisticsBar(s, u, layout{width: 200}).plain()
-	if !strings.HasSuffix(got, " · コンテキスト 394k") {
+	if !strings.HasSuffix(got, "394k") || strings.Contains(strings.Split(got, "コンテキスト")[1], "█") {
 		t.Fatal("unknown context window fabricated a bar/percentage", got)
 	}
 	s.LastGeneration.Source = "provider_api"
@@ -219,25 +222,28 @@ func TestGaugeContextRateColorsAndOmission(t *testing.T) {
 	if strings.Contains(got, "~") || !strings.Contains(got, "69.0 tok/s") {
 		t.Fatal("API speed marked estimated", got)
 	}
-	s.Replies.Input = 0
-	for _, tc := range []struct {
-		input int64
-		role  colorRole
-	}{{699, stateMain}, {700, stateStall}, {899, stateStall}, {900, stateBad}} {
-		s.Selection.ContextWindow, s.LastGeneration.Tokens.Input = 1000, tc.input
-		got := statisticsBar(s, u, layout{width: 200})
-		found := false
-		for _, g := range got {
-			if g.text == "▕" {
-				found = true
-				if g.style.fg != tc.role {
-					t.Fatalf("context %d uses %d, want %d", tc.input, g.style.fg, tc.role)
-				}
-				break
-			}
+}
+
+func TestStatisticsStayNeutralAcrossUsageThresholds(t *testing.T) {
+	s, u := statsFixture("claude-code"), plainUI()
+	s.Selection.ContextWindow = 1000
+	s.Replies.Input, s.Replies.Read = 100, 98
+	u.Theme = Theme{Depth: ColorTrue}
+	for _, input := range []int64{1, 699, 700, 899, 900, 1000, 1100} {
+		s.LastGeneration.Tokens.Input = input
+		row := statisticsBar(s, u, layout{width: 200})
+		if !strings.Contains(row.plain(), "キャッシュヒット") || strings.Count(row.plain(), "▍") != 20 || !strings.Contains(row.plain(), "コンテキスト") {
+			t.Fatalf("missing gauges at %d: %s", input, row.plain())
 		}
-		if !found {
-			t.Fatal("context bar absent")
+		for _, g := range row {
+			if g.style == normal {
+				continue
+			}
+			fg := g.style.fg
+			ink := palette[fg].fg.rgb
+			if fg != dimColor && (fg < gaugeEmpty || fg > gaugeFull) || uint8(ink>>16) != uint8(ink>>8) || uint8(ink>>8) != uint8(ink) {
+				t.Errorf("input %d, %q is not a neutral shade: %x", input, g.text, ink)
+			}
 		}
 	}
 }
@@ -253,7 +259,7 @@ func TestGaugeUsesLastContextAndSummedCacheUsage(t *testing.T) {
 			s.Progress = &host.Progress{Mode: "streaming", Statistics: s.LastGeneration}
 		}
 		got := statisticsBar(s, u, layout{width: 160}).plain()
-		if !strings.Contains(got, "コンテキスト ▕█████░░░░░░░▏394k/1m") || !strings.Contains(got, "50.00%") || strings.Contains(got, "700k") {
+		if !strings.Contains(got, "コンテキスト ████░░░░░░     394k/1m") || !strings.Contains(got, "50.0%") || strings.Contains(got, "700k") {
 			t.Fatal("context must use the last call; cache keeps summed usage", got)
 		}
 	}
@@ -409,5 +415,87 @@ func TestBandsAndGaugeWidthAcrossColorModes(t *testing.T) {
 		{Source: "provider_api", DurationMicros: 1_000_000, Tokens: llm.TokenCounts{OutputKnown: true, Output: 6}},
 	}}, Theme{ASCII: true}).plain(); got != ":-# " {
 		t.Fatal("ASCII speed levels", got)
+	}
+}
+
+func TestSplitHeaderMatchesCompactModelLabel(t *testing.T) {
+	s, u := statsFixture("claude-code"), plainUI()
+	s.Selection.Effort = "xhigh"
+	u.displayNames = map[string]string{s.Selection.Model: "opus5.6"}
+	for _, ascii := range []bool{false, true} {
+		u.Theme.ASCII = ascii
+		if got := header(s, u, makeLayout(120, 30)).plain(); !strings.Contains(got, "Opus5.6/xhigh") {
+			t.Fatal(got)
+		}
+	}
+	if u.displayNames[s.Selection.Model] != "opus5.6" || displayModelAlias("opus-team") != "opus-team" {
+		t.Fatal("presentation changed a stored or custom name")
+	}
+}
+
+func TestHeaderFastFollowsActiveModelAndKeepsAlignment(t *testing.T) {
+	s, u := statsFixture("openai-codex"), plainUI()
+	s.ID = "jh"
+	s.Selection.Name = "Astra 6.3"
+	s.Selection.Effort = "xhigh"
+	s.Permissions = permission.ModeSnapshot{Enabled: true, Mode: permission.FullAccess}
+	pending := *s.Selection
+	pending.Fast = true
+	s.PendingSelection = &pending
+	u.Theme = Theme{Depth: ColorTrue}
+	l := makeLayout(120, 30)
+	if got := header(s, u, l).plain(); strings.ContainsAny(got, "↑^") || strings.Contains(got, "fast on") {
+		t.Fatalf("pending setting leaked: %q", got)
+	}
+	s.Selection, s.PendingSelection = s.PendingSelection, nil
+	idle := header(s, u, l).plain()
+	if !strings.HasPrefix(idle, " jh │ Full Access") || !strings.HasSuffix(idle, "Codex Astra 6.3/xhigh↑ │ 入力待ち ") {
+		t.Fatal(idle)
+	}
+	s.Progress = &host.Progress{Mode: "streaming"}
+	running := header(s, u, l).plain()
+	if !strings.HasSuffix(running, "Codex Astra 6.3/xhigh↑ │ ● 稼働中 ") || strings.Index(idle, "Codex") != strings.Index(running, "Codex") {
+		t.Fatal(idle, running)
+	}
+	u.Theme.ASCII = true
+	if got := header(s, u, l).plain(); !strings.Contains(got, "xhigh^ | * 稼働中") || strings.ContainsAny(got, "↑│") {
+		t.Fatal(got)
+	}
+	u.Theme.ASCII = false
+	s.Selection.Name = strings.Repeat("長いモデル名", 18)
+	if got := header(s, u, makeLayout(80, 24)); got.width() != 79 || !strings.HasPrefix(got.plain(), " jh │ Full Access") || !strings.Contains(got.plain(), "…") || !strings.HasSuffix(got.plain(), "xhigh↑ │ ● 稼働中 ") {
+		t.Fatal(got.plain())
+	}
+}
+
+func TestHeaderCacheDoesNotTickForOrdinaryProgress(t *testing.T) {
+	s, u := idleSnapshot(), plainUI()
+	s.Version, u.Viewer.Version = 1, 1
+	s.Progress = &host.Progress{Mode: "streaming"}
+	c := &bodyCache{}
+	l := makeLayout(120, 24)
+	first := c.header(s, u, l)
+	u.Now = u.Now.Add(time.Minute)
+	second := c.header(s, u, l)
+	if &first[0] != &second[0] || !strings.Contains(second.plain(), "稼働中") {
+		t.Fatal("unchanged header rebuilt", second.plain())
+	}
+	s.Progress = &host.Progress{Mode: "compacting"}
+	s.Version++
+	before := c.header(s, u, l).plain()
+	u.Now = u.Now.Add(120 * time.Millisecond)
+	if after := c.header(s, u, l).plain(); after == before || !strings.Contains(after, "会話を圧縮中") {
+		t.Fatalf("compaction frozen: %q → %q", before, after)
+	}
+	s.Connected = false
+	s.Status = "disconnected"
+	s.OfflineSince = u.Now
+	s.Version++
+	if reconnect := c.header(s, u, l).plain(); !strings.Contains(reconnect, "再接続中") {
+		t.Fatal(reconnect)
+	}
+	u.Now = u.Now.Add(3 * time.Second)
+	if disconnected := c.header(s, u, l).plain(); !strings.Contains(disconnected, "切断") {
+		t.Fatal(disconnected)
 	}
 }

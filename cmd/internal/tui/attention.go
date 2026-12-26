@@ -2,13 +2,37 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/unreallabsai/unreal-agent/cmd/internal/tui/markdown"
 	"github.com/unreallabsai/unreal-agent/cmd/internal/tui/terminaltext"
+	"github.com/unreallabsai/unreal-agent/harness/host"
+	"github.com/unreallabsai/unreal-agent/harness/inbox"
+	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
 	"github.com/unreallabsai/unreal-agent/internal/buildfeatures"
 	"github.com/unreallabsai/unreal-agent/internal/usertext"
 )
+
+// Older Hosts send only first-line reminders. Recover actual questions
+// from new canonical items (including the initial tail), never from streamed
+// drafts, reminders or scrollback. Legacy chat clears them on user input.
+func (s *Snapshot) observeLegacyQuestions(item sessionstore.Item) {
+	switch v := item.Data.(type) {
+	case sessionstore.Fork:
+		s.Questions = nil
+	case inbox.Input:
+		if v.Kind == inbox.InputExternal {
+			s.Questions = nil
+		}
+	case sessionstore.ModelResponse, sessionstore.HostRecord:
+		for q, text := range item.UserQuestions(string(s.ID)) {
+			if q.Marker && text != "" {
+				s.Questions = append(s.Questions, host.Question{ID: q.ID, Text: strings.Clone(text)})
+			}
+		}
+	}
+}
 
 // attentionBand is drawn across both panes, directly above the keybar. It uses
 // the current conversation, independent of a scrolled transcript page.
@@ -34,11 +58,13 @@ func attentionBand(s Snapshot, u UIState, l layout) []line {
 		notices = append(notices, notice{text: "✗ " + usertext.Failure("", reason, provider), role: bandBad})
 	}
 	approvalOpen := u.Picker != nil && (u.Picker.Kind == "permissions" || u.Picker.Kind == "permission-once")
-	if n := len(s.Permissions.Pending); n > 0 && !approvalOpen {
+	if n := len(s.Permissions.Pending); n > 0 && !approvalOpen && u.Review == nil {
 		notices = append(notices, notice{text: fmt.Sprintf("▲ 承認待ち %d件  /permissions", n), role: bandWarn})
 	}
 	messages := s.Attention
-	if !s.LazyHistory {
+	if u.Review != nil && s.QuestionsSupported {
+		messages = nil
+	} else if !s.LazyHistory {
 		messages = nil
 		for _, e := range s.Entries {
 			if e.Role == "you" {
@@ -50,6 +76,13 @@ func attentionBand(s Snapshot, u UIState, l layout) []line {
 		}
 	}
 	for _, message := range messages {
+		// Keep unread legacy summaries outside the loaded tail, but do
+		// not show a second prompt for a question already in the modal.
+		if u.Review != nil && slices.ContainsFunc(s.Questions, func(q host.Question) bool {
+			return firstLine(q.Text) == message
+		}) {
+			continue
+		}
 		notices = append(notices, notice{text: message, role: bandWarn, question: true})
 	}
 	if len(notices) == 0 {

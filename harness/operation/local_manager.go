@@ -195,7 +195,7 @@ func (manager *LocalOperationManager) run() {
 			// in-memory admission can grant execution in this Host lifetime.
 			op := request.operation
 			ctx, cancel := context.WithCancel(manager.ctx)
-			r := humanPermissionRequest(op)
+			r := humanPermissionRequest(op, manager.remoteJobs.handlers...)
 			results := controller.Request(ctx, r)
 			op.Permission = &permission.Decision{Mode: controller.Snapshot().Mode, State: "pending"}
 			accepted[op.ID] = struct{}{}

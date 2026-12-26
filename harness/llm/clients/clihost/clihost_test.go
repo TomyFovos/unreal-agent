@@ -10,6 +10,32 @@ import (
 
 const cli = "/opt/unreal-agent/bin/unreal-agent"
 
+func TestDelegationExamplesRespectPurposeDiscovery(t *testing.T) {
+	roles := []SubagentRole{{Role: "lead", Templates: []string{"lead"}, Available: true}, {Role: "worker", Templates: []string{"worker-low"}, Available: true}}
+	for name, s := range map[string]SubagentCLI{
+		"main":       {Binary: cli, Templates: []string{"lead"}},
+		"lead":       {Binary: cli, ChildCommand: cli, Templates: []string{"worker-low"}},
+		"main-roles": {Binary: cli, RoleChoices: roles},
+		"lead-roles": {Binary: cli, ChildCommand: cli, RoleChoices: roles},
+	} {
+		if plain := Prompt(s, ""); !strings.Contains(plain, "subagent start --template") || strings.Contains(plain, "--purpose-id") {
+			t.Errorf("%s: changed delegation without purposes", name)
+		}
+		s.PurposeCommand = cli
+		got := Prompt(s, "")
+		for _, want := range []string{"subagent purposes", "--all", "--count N", "--purpose-id ID <<'EOF'"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
+		}
+		for _, line := range strings.Split(got, "\n") {
+			if before, _, ok := strings.Cut(line, " <<'EOF'"); ok && strings.Contains(before, "subagent start ") && !strings.HasSuffix(before, "--purpose-id ID") {
+				t.Errorf("%s: start example omits purpose", name)
+			}
+		}
+	}
+}
+
 // A CLI without a wait tool of its own leaves the sentence out and keeps the
 // rest of the guidance; Claude's text (claudeagent's pinned prompts) keeps it.
 func TestPromptLeavesOutAnEmptyMonitorSentence(t *testing.T) {
@@ -169,12 +195,12 @@ func TestPurposeDiscoveryFollowsHostAndSession(t *testing.T) {
 		t.Fatal("unavailable default route advertised")
 	}
 	prompt := Prompt(turn, "")
-	for _, want := range []string{cli + " subagent purposes", "--purpose-id ID", "--work-id ID"} {
+	for _, want := range []string{cli + " subagent purposes", "--purpose-id ID", "--work-id ID", cli + " subagent providers", "omit --effort"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("missing %s", want)
 		}
 	}
-	if strings.Contains(Prompt(s.ForTurn(t.Context(), ""), ""), "subagent purposes") {
+	if outside := Prompt(s.ForTurn(t.Context(), ""), ""); strings.Contains(outside, "subagent purposes") || strings.Contains(outside, "subagent providers") {
 		t.Fatal("a request outside a Session advertised children")
 	}
 }

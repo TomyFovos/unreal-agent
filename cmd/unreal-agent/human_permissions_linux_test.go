@@ -120,7 +120,8 @@ func TestHumanPermissionRealTerminalConfirmationOnceDenyDetach(t *testing.T) {
 	}
 	readUntil("[Read Only]")
 	send("/permissions\r")
-	readUntil("権限を選んでください")
+	readUntil("Permissions")
+	readUntil("書き込みや一部の実行前に確認")
 	send("\x1b[B\x1b[B\r")
 	readUntil("[Full Access]")
 	v, err := client.Inspect(t.Context(), s.ID, 0, 128)
@@ -128,7 +129,8 @@ func TestHumanPermissionRealTerminalConfirmationOnceDenyDetach(t *testing.T) {
 		t.Fatal("selection did not immediately apply Full Access", err)
 	}
 	send("/permissions\r")
-	readUntil("権限を選んでください")
+	readUntil("Permissions")
+	readUntil("書き込みや一部の実行前に確認")
 	send("\x1b[A\r")
 	readUntil("[Ask]")
 	root := t.TempDir()
@@ -141,12 +143,14 @@ func TestHumanPermissionRealTerminalConfirmationOnceDenyDetach(t *testing.T) {
 		if _, err = s.SubmitOperation(t.Context(), s.Generation, inbox.ID(id), operation.ID(id), "Bash", spec); err != nil {
 			t.Fatal(err)
 		}
-		readUntil("Allow once")
+		readUntil("今回だけ許可")
 		readUntil("$ printf once >> marker")
 		if allow {
 			send("\r")
 		} else {
-			send("\x1b[B\r")
+			// Reusable grants are available only for eligible operations.
+			// Deny is always the last option; Down clamps at either bound.
+			send("\x1b[B\x1b[B\r")
 		}
 		decisionCtx, cancelDecision := context.WithTimeout(t.Context(), 5*time.Second)
 		_, op, err := waitSubscribedOperation(decisionCtx, client, s.ID, operation.ID(id), operation.StatusCompleted, operation.StatusFailed)
@@ -157,14 +161,19 @@ func TestHumanPermissionRealTerminalConfirmationOnceDenyDetach(t *testing.T) {
 		if (op.Denial == nil) != allow {
 			t.Fatal("PTY decision not canonical", op)
 		}
-		readUntil("Permission decision recorded")
+		if allow {
+			readUntil("今回だけ許可しました。")
+		} else {
+			readUntil("操作を拒否しました。")
+		}
 	}
 	value, err := os.ReadFile(filepath.Join(root, "marker"))
 	if err != nil || string(value) != "once" {
 		t.Fatal("denied/duplicate execution", err)
 	}
 	send("/permissions\r")
-	readUntil("権限を選んでください")
+	readUntil("Permissions")
+	readUntil("書き込みや一部の実行前に確認")
 	send("\x1b[B\r")
 	readUntil("[Full Access]")
 	send("\x04")

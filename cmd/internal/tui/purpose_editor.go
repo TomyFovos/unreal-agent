@@ -15,6 +15,13 @@ import (
 	"github.com/unreallabsai/unreal-agent/internal/usertext"
 )
 
+// UnconfirmedChoice means the host may have applied the selection.
+// Do not retry it through another provider.
+type UnconfirmedChoice struct{ Err error }
+
+func (e *UnconfirmedChoice) Error() string { return e.Err.Error() }
+func (e *UnconfirmedChoice) Unwrap() error { return e.Err }
+
 // Passing nil reads settings; saving returns the new snapshot and revision.
 // Changing a live Session's main model is always a separate, explicit action.
 type PurposeSettingsFunc func(context.Context, string, bool, *orchestration.Config) (orchestration.Settings, error)
@@ -26,7 +33,7 @@ const purposeApplyID = "local-orchestration-main"
 // shortcut here without changing the launcher selection, reading API
 // catalogs at startup or switching an existing conversation on resume.
 func purposeMenu(ctx context.Context, c Config, s Snapshot, providers []modelcatalog.Provider) []modelcatalog.Provider {
-	rows := append(slices.Clone(providers), modelcatalog.Provider{ID: purposeMenuID, Name: "オーケストレーション設定", Availability: "モデル構成・親と並列数"})
+	rows := append(slices.Clone(providers), modelcatalog.Provider{ID: purposeMenuID, Name: "オーケストレーション", Availability: "モデル・役割・親子関係・並列数を設定"})
 	if s.Selection == nil || c.SelectModel == nil {
 		return rows
 	}
@@ -173,12 +180,12 @@ func (e *purposeEditor) accept(u purposeUpdate) {
 				first := e.first()
 				e.savedMain = &first
 			}
-			e.message = "保存しました。稼働中のモデルはそのままです"
+			e.message = "設定を保存しました。現在のメインは切り替わりません。"
 		}
 		if u.applied {
-			e.message = "保存し、次のターンのモデルを指定しました。Esc で戻れます"
+			e.message = "設定を保存しました。次の応答から指定したモデルを使用します。"
 			if u.appliedChoice != e.first() {
-				e.message = "許可した候補に切替　" + SafeText(formatChoice(u.appliedChoice)) + "　·　次のターンから適用"
+				e.message = "許可した候補に切替　" + SafeText(formatChoice(u.appliedChoice)) + "　·　次の応答から使用"
 			}
 			// The provider picker has a stale revision. Reopen /model to do
 			// another switch rather than assuming which runtime was applied.
@@ -193,7 +200,12 @@ func (e *purposeEditor) accept(u purposeUpdate) {
 	if u.err != nil {
 		e.message = SafeText(u.err.Error())
 		if u.save && u.settings.Config.Version != 0 {
-			e.message = "設定は保存済み。" + usertext.Failure("", u.err.Error(), e.first().Provider)
+			var unknown *UnconfirmedChoice
+			if errors.As(u.err, &unknown) || errors.Is(u.err, context.Canceled) || errors.Is(u.err, context.DeadlineExceeded) {
+				e.message = "設定を保存しました。モデルの切替結果を確認できませんでした。"
+			} else {
+				e.message = "設定を保存しましたが、モデルの切替に失敗しました。" + usertext.Failure("", u.err.Error(), e.first().Provider)
+			}
 		}
 	}
 	e.redraw()
@@ -225,7 +237,7 @@ func (e *purposeEditor) save(apply bool) {
 	if apply {
 		main = e.first()
 		if e.defaults || !e.canApply || main.Provider == "" {
-			e.message = "このセッションのメイン統括に候補を登録してください"
+			e.message = "この会話のメイン統括に候補を登録してください"
 			return
 		}
 	}

@@ -79,6 +79,9 @@ func (c *Client) Reply(ctx context.Context, req llm.ReplyRequest) (llm.ReplyResu
 		if p.Delta != "" {
 			firstTextMS.CompareAndSwap(0, time.Since(started).Milliseconds())
 		}
+		if req.Progress != nil {
+			req.Progress(p)
+		}
 	}
 	response, err := c.run(ctx, request, replyOpt, base, session, true, req.Prompt, &wait, runReply)
 	total := time.Since(started)

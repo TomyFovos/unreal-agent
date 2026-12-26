@@ -14,6 +14,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/contextengine"
 	"github.com/unreallabsai/unreal-agent/harness/contextstate"
 	"github.com/unreallabsai/unreal-agent/harness/host"
+	"github.com/unreallabsai/unreal-agent/harness/inbox"
 	"github.com/unreallabsai/unreal-agent/harness/record"
 	"github.com/unreallabsai/unreal-agent/harness/session"
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
@@ -68,10 +69,24 @@ func TestClaudeThreeLayerWindowResumesAfterHostRestart(t *testing.T) {
 				jsontext.Value(`{"input_tokens":700,"cache_read_input_tokens":88,"cache_creation_input_tokens":99}`),
 			},
 		})
-		submitInteractive(t, client, view, "boundary", verbatim)
+		if !first.QuestionsSupported || len(first.Questions) != 1 || first.Questions[0].Text != "Which target should I use?" {
+			t.Fatalf("missing user question at window boundary: %+v", first.Questions)
+		}
+		payload, err := json.Marshal(verbatim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Submit(t.Context(), id, view.Generation, inbox.Input{
+			ID: "boundary", Kind: inbox.InputExternal, Payload: payload, AnswerTo: first.Questions[0].ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		end := inspectInteractive(t, client, id, func(v host.View) bool {
 			return hasFinalText(v, "rebuilt window answered") && v.Progress == nil
 		})
+		if !end.QuestionsSupported || len(end.Questions) != 0 {
+			t.Fatalf("explicit answer did not clear the question: %+v", end.Questions)
+		}
 		calls := f.Calls(t)
 		if len(calls) != 2 {
 			t.Fatalf("want two invocations, got %d", len(calls))

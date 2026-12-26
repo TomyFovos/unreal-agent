@@ -455,7 +455,7 @@ func (m *contextReplay) response(seq sessionstore.Sequence, at time.Time, v sess
 	}
 	if !isClaude(t.key.Provider) && !request.toolBatch && t.latest == nil && t.single == nil {
 		t.single = &contextRequest{
-			contextPosition: contextPosition{after: t.after, window: t.window}, key: t.key,
+			contextPosition: contextPosition{after: t.after, window: t.window, turn: t}, key: t.key,
 			at: t.at, usage: responseRequestUsage(v.Response.Usage),
 			countKnown: v.Response.ID != "" || llm.ReportedTokens(v.Response.Usage).InputKnown,
 		}
@@ -558,7 +558,7 @@ func (m *contextReplay) stream(seq sessionstore.Sequence, at time.Time, key Cont
 		if a.Model != "" {
 			key.Model = viewer.SafeText(a.Model)
 		}
-		r := &contextRequest{contextPosition: contextPosition{after: seq, window: m.window()}, key: key, at: a.StartedAt, countKnown: true}
+		r := &contextRequest{contextPosition: contextPosition{after: seq, window: m.window(), turn: t}, key: key, at: a.StartedAt, countKnown: true}
 		if r.at.IsZero() {
 			r.at = at
 		}

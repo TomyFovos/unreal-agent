@@ -30,10 +30,11 @@ type Sheet struct {
 
 // UIState is disposable presentation state, owned by the terminal event loop.
 type UIState struct {
+	cardUI
+	Review                *reviewView
 	Spend                 []ledgerusage.Spend
 	spendStatus           spendStatus
 	spendUpdatedAt        time.Time
-	PermissionDismissed   string
 	Theme                 Theme
 	Now                   time.Time
 	Input                 string
@@ -44,6 +45,7 @@ type UIState struct {
 	Busy                  bool
 	Outbox                string
 	Notification          Notification
+	attachments           string
 	Sheet                 *Sheet
 	Picker                *Picker
 	Scroll, MenuSelection int
@@ -56,6 +58,7 @@ type UIState struct {
 	Viewer                viewer.PanelSnapshot
 	View                  ViewMode
 	ToolDetails           bool
+	opened                *workDisclosure
 	OrchestrationScroll   int
 	analysis              *analysisScreen
 	cache                 *bodyCache
@@ -67,21 +70,40 @@ type UIState struct {
 }
 
 type Frame struct {
-	Lines                            []string
-	CursorX, CursorY                 int  // zero-based hardware cursor coordinates
-	HideCursor                       bool // a modal picker owns the keyboard
-	Width, Height                    int
-	ConversationHeight, ScrollMax    int
-	ConversationRows                 int
-	ConversationY, ConversationWidth int
-	MenuOffset                       int
-	PickerOffset                     int
-	SheetOffset                      int
-	SheetHeight                      int
-	View                             ViewMode
-	OrchestrationHeight              int
-	OrchestrationOffset              int
-	OrchestrationMax                 int
+	cardLayout
+	ReviewHit                                       func(x, y int) (kind string, index int)
+	ReviewMaxOffset                                 int
+	ReviewBodyHeight                                int
+	links                                           []linkHit
+	Lines                                           []string
+	CursorX, CursorY                                int  // zero-based hardware cursor coordinates
+	HideCursor                                      bool // a modal picker owns the keyboard
+	Width, Height                                   int
+	ConversationHeight, ScrollMax                   int
+	ConversationRows                                int
+	ConversationX, ConversationY, ConversationWidth int
+	MenuOffset                                      int
+	PickerOffset                                    int
+	SheetOffset                                     int
+	SheetHeight                                     int
+	View                                            ViewMode
+	OrchestrationY                                  int
+	OrchestrationHeight                             int
+	OrchestrationOffset                             int
+	OrchestrationMax                                int
+}
+
+// Mouse coordinates are one-based, frame offsets are zero-based.
+func (f Frame) overHistory(x, y int) bool {
+	// A wheel scrolls the whole Chat pane, including its blank margins.
+	// Clicks use the narrower content bounds in workClick.
+	return (f.View == ViewChat || x <= f.ConversationWidth) &&
+		y > f.ConversationY && y <= f.ConversationY+f.ConversationHeight
+}
+
+func (f Frame) overSplitWork(x, y int) bool {
+	return f.View == ViewSplit && x > f.ConversationWidth+3 &&
+		y > f.OrchestrationY && y <= f.OrchestrationY+f.OrchestrationHeight
 }
 
 type displayRow struct {
@@ -92,6 +114,9 @@ type displayRow struct {
 	// page of the first entry contributing to a visible fold.
 	historyBoundary sessionstore.Sequence
 }
+
+const chatReadingColumns = 84
+
 type layout struct {
 	width, height, main, text int
 	tiny                      bool
@@ -107,8 +132,7 @@ func makeLayout(width, height int) layout {
 
 // applySplitWidths narrows a layout to Split: the conversation side keeps
 // the chat columns plus the 2 gutter columns, so l.main = chat + gap + 2,
-// l.text = chat and l.rail = work. The composer (which renders before the
-// body) reads this same layout, so its wrapping follows the chat width.
+// l.text = chat and l.rail = work. Input and command rows use full width.
 // The screen width here is l.width, so chat+gap+work+5 == l.width.
 func applySplitWidths(l layout, c displayConfig) layout {
 	chat, gap, work, _ := resolveSplitWidths(l.width, c)
@@ -134,6 +158,8 @@ func seamStyle(s string) style {
 		return warningStyle
 	case "✓", "+":
 		return successStyle
+	case "▶", "›", "*":
+		return visualStyle(stateYou)
 	case "▸", ">":
 		return liveStyle
 	case "⠁", "⠈", "⠐", "⠠", "⢀", "⡀", "⠄", "⠂", "|", "/", "\\":
@@ -242,22 +268,52 @@ func usage(u viewer.Usage) string {
 	return prefix + "in " + field(u.Input, llm.UsageInput) + " out " + field(u.Output, llm.UsageOutput)
 }
 func header(s Snapshot, u UIState, l layout) line {
+	// Determine the view from the terminal width, before reserving the
+	// outer padding. At exactly 120 columns Split is still visible.
+	view := u.View.effective(l.width + 1)
+	if u.Theme.Plain || u.Theme.NoColor {
+		return headerFields(s, u, view, l.width)
+	}
+	inset := 0
+	if l.width >= 40 {
+		inset = 1
+	}
+	fields := headerFields(s, u, view, l.width-2*inset)
+	edge := visualStyle(headerBand)
+	row := joined(textLine(strings.Repeat(" ", inset), edge), fields, textLine(strings.Repeat(" ", l.width-inset-fields.width()), edge))
+	// Only the header gets a continuous background. Approval and error
+	// notices elsewhere keep their own palette.
+	for i := range row {
+		st := &row[i].style
+		st.bg = headerBand
+		switch st.fg {
+		case bandSession:
+			st.bold = true
+		case bandNeutral:
+			st.fg = headerBand
+		case bandOK:
+			st.fg = stateMain
+		}
+	}
+	return row
+}
+
+func headerFields(s Snapshot, u UIState, view ViewMode, width int) line {
 	name := SafeText(string(s.ID))
 	state, role := "入力待ち", bandNeutral
-	elapsed := ""
 	switch connection(s, u.Now) {
 	case "connecting":
 		state, role = u.Theme.spinner(u.Now.UnixMilli())+" 接続中", bandWarn
 	case "reconnecting":
 		state, role = u.Theme.spinner(u.Now.UnixMilli())+" 再接続中", bandWarn
 	case "resyncing":
-		state, role = u.Theme.spinner(u.Now.UnixMilli())+" 再同期中", bandWarn
+		state, role = u.Theme.spinner(u.Now.UnixMilli())+" 状態を再同期中", bandWarn
 	case "disconnected":
 		state, role = "✗ 切断", bandBad
 	default:
 		switch runtime(s) {
 		case "stopped":
-			state, role = u.Theme.symbol("▪", "#")+" 停止", bandNeutral
+			state, role = u.Theme.symbol("▪", "#")+" 停止済み", bandNeutral
 		case "failed":
 			state, role = "✗ 失敗", bandBad
 		default:
@@ -265,7 +321,10 @@ func header(s Snapshot, u UIState, l layout) line {
 				state, role = "● 稼働中", bandOK
 			}
 			if backgroundActive(s, u) {
-				state, role = u.Theme.spinner(u.Now.UnixMilli())+" "+backgroundLabel(workingChildren(s, u)), bandOK
+				state, role = "", bandNeutral
+				if view == ViewChat {
+					state = backgroundLabel(workingChildren(s, u))
+				}
 			}
 			if s.Progress != nil && s.Progress.Mode == "compacting" {
 				state, role = u.Theme.spinner(u.Now.UnixMilli())+" 会話を圧縮中", bandOK
@@ -273,16 +332,13 @@ func header(s Snapshot, u UIState, l layout) line {
 			if text := modelWaitText(s.Progress); text != "" {
 				state, role = text, bandWarn
 			}
-			if u.Parent != nil && u.Parent.Elapsed.Known {
-				elapsed = " " + coarseDuration(u.Parent.Elapsed.Value)
-			}
 		}
 	}
-	permissions, shortPermission, permissionRole := "", "", bandNeutral
+	permissions, shortPermission := "", ""
 	if s.Permissions.Enabled {
 		switch s.Permissions.Mode {
 		case permission.FullAccess:
-			permissions, shortPermission, permissionRole = "Full Access", "FULL", bandWarn
+			permissions, shortPermission = "Full Access", "FULL"
 		case permission.Ask:
 			permissions, shortPermission = "Ask", "ASK"
 		case permission.ReadOnly:
@@ -291,33 +347,98 @@ func header(s Snapshot, u UIState, l layout) line {
 	}
 	model := ""
 	if s.Selection != nil {
-		model = headerModelLabel(*s.Selection, u.Theme)
-	}
-	build := func() line {
-		out := u.Theme.roleLine(name, bandSession)
-		for _, part := range []struct {
-			text string
-			role colorRole
-		}{{state + elapsed, role}, {permissions, permissionRole}, {model, bandNeutral}} {
-			if part.text != "" {
-				out = joined(out, textLine(" ", normal), u.Theme.roleLine(part.text, part.role))
+		sel := *s.Selection
+		alias, mark := modelAlias(u.displayNames, sel.Model), u.displayRouteMarks[sel.Provider]
+		if alias != "" || mark != "" {
+			if alias != "" {
+				sel.Name = displayModelAlias(alias)
 			}
+			sel.Provider = ""
 		}
-		return out
+		model = topologyText(mark+headerModelLabel(sel, u.Theme), 256)
 	}
-	if build().width() > l.width {
-		model = ""
+	// Keep session and permission on the left, model and status on the
+	// right. Only draw dividers between visible fields.
+	field := func(value string, role colorRole) line {
+		if value == "" {
+			return nil
+		}
+		return u.Theme.roleLine(value, role)
 	}
-	if build().width() > l.width {
-		elapsed = ""
+	pair := func(a, b line) line {
+		if len(a) == 0 {
+			return b
+		}
+		if len(b) == 0 {
+			return a
+		}
+		return joined(a, textLine(u.Theme.symbol(" │ ", " | "), visualStyle(headerRule)), b)
 	}
-	if build().width() > l.width {
-		permissions = shortPermission
+	session := field(name, bandSession)
+	access := field(permissions, bandNeutral)
+	status := field(state, role)
+	var badge line
+	if r := u.Review; r != nil && r.Badge != "" {
+		label := r.Badge
+		if width < 58 {
+			label = strings.TrimPrefix(strings.TrimPrefix(label, "? "), "! ")
+		}
+		badge = textLine(label, visualStyle(modalWarn))
 	}
-	if row := build(); row.width() > l.width {
-		name = middle(name, max(0, textLine(name, normal).width()-(row.width()-l.width)), u.Theme)
+	leftFields := func() line {
+		base := pair(session, access)
+		if len(badge) == 0 {
+			return base
+		}
+		if len(base) == 0 {
+			return badge
+		}
+		return joined(base, textLine("   ", normal), badge)
 	}
-	return build().clip(l.width)
+	left := leftFields()
+	modelField := func(label string) line {
+		part := field(label, bandNeutral)
+		if s.Selection != nil && s.Selection.Fast && len(part) > 0 && part[len(part)-1].text == u.Theme.symbol("↑", "^") {
+			part[len(part)-1].style = style{fg: stateMain, bold: true}
+		}
+		return part
+	}
+	right := pair(modelField(model), status)
+	// Keep the identifying ends of long model names, including the
+	// active effort and Fast indicator. Status takes priority on resize.
+	if excess := left.width() + 2 + right.width() - width; model != "" && excess > 0 {
+		budget := uniseg.StringWidth(model) - excess
+		if budget >= 16 {
+			right = pair(modelField(middle(model, budget, u.Theme)), status)
+		} else {
+			right = status
+		}
+	}
+	gap := 0
+	if len(right) > 0 {
+		gap = 2
+	}
+	if left.width()+gap+right.width() > width && shortPermission != "" {
+		access = field(shortPermission, bandNeutral)
+		left = leftFields()
+	}
+	if excess := left.width() + gap + right.width() - width; excess > 0 {
+		session = field(middle(name, uniseg.StringWidth(name)-excess, u.Theme), bandSession)
+		left = leftFields()
+	}
+	if len(badge) > 0 && left.width()+gap+right.width() > width {
+		left = badge
+		if left.width()+gap+right.width() > width {
+			return textLine(middle(badge.plain(), width, u.Theme), visualStyle(modalWarn))
+		}
+	}
+	if len(right) == 0 {
+		return left.clip(width)
+	}
+	if left.width()+1+right.width() > width {
+		return right.clip(width)
+	}
+	return joined(left, textLine(strings.Repeat(" ", width-left.width()-right.width()), normal), right)
 }
 
 func headerModelLabel(s sessionstore.RuntimeSelection, t Theme) string {
@@ -326,6 +447,9 @@ func headerModelLabel(s sessionstore.RuntimeSelection, t Theme) string {
 		name = s.Model
 	}
 	provider := modelcatalog.ProviderName(s.Provider)
+	if s.Provider == "" {
+		provider = ""
+	}
 	switch s.Provider {
 	case "openai-codex":
 		provider = "Codex"
@@ -336,10 +460,10 @@ func headerModelLabel(s sessionstore.RuntimeSelection, t Theme) string {
 		name = provider + " " + name
 	}
 	if s.Effort != "" {
-		name += t.symbol(" · ", " / ") + string(s.Effort)
+		name += "/" + string(s.Effort)
 	}
 	if s.Fast {
-		name += t.symbol(" · ", " / ") + "fast on"
+		name += t.symbol("↑", "^")
 	}
 	return topologyText(name, 256)
 }
@@ -350,6 +474,11 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 		entries = u.Transcript.Entries
 		s.OlderDropped = u.Transcript.Older
 	}
+	draft := s.replyDraft
+	if u.Transcript != nil || !s.Connected || !s.Running {
+		draft = nil
+	}
+	entries = conversationReplies(entries, draft)
 	var out []displayRow
 	switch {
 	case u.HistoryLoading:
@@ -360,18 +489,65 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 		out = append(out, displayRow{content: textLine("ここが会話の始まり", meta), historyBoundary: s.HistoryFirst})
 	}
 	gap := func() {
-		// Even an empty user line occupies a colored band.
-		if len(out) > 0 && (len(out[len(out)-1].content) > 0 || out[len(out)-1].role == "you") {
+		// A user band or a reserved work summary also occupies a line.
+		if len(out) > 0 && (len(out[len(out)-1].content) > 0 || out[len(out)-1].role == "you" || out[len(out)-1].role == "work") {
 			out = append(out, displayRow{})
 		}
 	}
 	lastRole := ""
+	hideWork := u.splitConfig.HideWorkHistory && !u.ToolDetails
 	work := backgroundPrefix(s.HistoryWorkPrefix)
+	if hideWork {
+		work = backgroundWork{}
+	}
+	var reportLabels map[session.ID]string
 	var workFrom sessionstore.Sequence
 	marks := marksFor(u, s)
+	// Reserve one line at the first activity after a user input. Fill it
+	// once at the next boundary so interleaved replies stay readable and
+	// later receipts never shift earlier scroll ranges or chip patches.
+	workRow := -1
+	reserveWork := func() {
+		gap()
+		workRow = len(out)
+		out = append(out, displayRow{role: "work"})
+		lastRole = "background"
+	}
+	if work.entries > 0 {
+		reserveWork() // The loaded page starts inside a run of work.
+	}
+	track := func(e Entry) {
+		if workRow < 0 {
+			reserveWork()
+		}
+		if workFrom == 0 {
+			workFrom = e.Sequence
+		}
+		if !u.ToolDetails && u.opened.contains(workFrom) {
+			// Expand in source order, including work between two replies.
+			if lastRole != "background" {
+				gap()
+			}
+			out = appendWorkDetails(out, []Entry{e}, s, u, l, marks)
+		}
+		lastRole = "background"
+	}
 	flush := func(active bool) {
-		if work.entries > 0 {
-			gap()
+		if workRow >= 0 {
+			if len(work.reports) == 1 && work.tools == 0 {
+				if reportLabels == nil {
+					reportLabels = workLabels(s, u)
+				}
+				for id := range work.reports {
+					work.label = reportTitle(reportLabels[id], marks[id])
+					if u.collect != nil {
+						if u.collect.workTitles == nil {
+							u.collect.workTitles = make(map[session.ID]string)
+						}
+						u.collect.workTitles[id] = reportLabels[id]
+					}
+				}
+			}
 			boundary := workFrom
 			if boundary == 0 {
 				boundary = s.HistoryFirst // A prefix-only row belongs to this page.
@@ -386,13 +562,22 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 					u.collect.reportMarks[id] = marks[id]
 				}
 			}
-			row := displayRow{content: work.row(marks, l.text, u.Theme), historyBoundary: boundary}
-			if active {
-				animated := work
-				row.work = &animated
+			row := displayRow{historyBoundary: boundary}
+			if !u.ToolDetails && workFrom != 0 {
+				row.role = "work"
+				work.disclosure = u.Theme.symbol("▷", ">")
+				if u.opened.contains(workFrom) {
+					work.disclosure = u.Theme.symbol("▽", "v")
+				}
 			}
-			out = append(out, row)
-			lastRole = "background"
+			row.content = work.row(marks, l.text, u.Theme)
+			if active || (len(work.reports) == 1 && work.tools == 0) {
+				value := work
+				value.active = active
+				row.work = &value
+			}
+			out[workRow] = row
+			workRow = -1
 			work = backgroundWork{}
 			workFrom = 0
 		}
@@ -422,18 +607,24 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 		// not a report, while progress counts as one. The main agent's text
 		// stays in the chat, also in turns that a child's message started.
 		if e.Role == "peer" || e.Role == "child" {
-			if e.PeerKind == "ready" {
+			if hideWork || e.PeerKind == "ready" {
 				continue
 			}
 			work.add(e)
-			if workFrom == 0 {
-				workFrom = e.Sequence
-			}
+			track(e)
 			continue
 		}
 		// The main agent's own tool runs (Bash, Read, ...) fold into the
 		// background line; child dispatches stay visible as chips. Ctrl+O
 		// tool details keeps every call visible on its own line.
+		if hideWork && e.Role == "agent" && len(e.Calls) > 0 {
+			// Visibility affects history only. Keep errors, approval requests,
+			// alerts and the main agent's own message outside this filter.
+			e.Calls = nil
+			if e.Text == "" {
+				continue
+			}
+		}
 		if !u.ToolDetails && e.Role == "agent" && len(e.Calls) > 0 {
 			var keep []Receipt
 			for _, c := range e.Calls {
@@ -443,16 +634,17 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 			}
 			if folded := len(e.Calls) - len(keep); folded > 0 {
 				work.addTools(e, folded)
-				if workFrom == 0 {
-					workFrom = e.Sequence
-				}
+				track(e)
 				e.Calls = keep
 				if e.Text == "" && len(keep) == 0 {
 					continue
 				}
 			}
 		}
-		flush(false)
+		// Ctrl+O shows every call inline and keeps its original report runs.
+		if e.Role == "you" || u.ToolDetails {
+			flush(false)
+		}
 		// Dispatch receipts and tool-only responses follow their agent message
 		// without an extra blank line or another agent marker.
 		callOnly := e.Text == "" && len(e.Calls) > 0
@@ -510,11 +702,14 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 			u.collect.entryRanges = append(u.collect.entryRanges, scrollEntryRange{id: id, start: entryStart, end: len(out)})
 		}
 		lastRole = e.Role
+		if e.Code == "reply" {
+			lastRole = "reply"
+		}
 		if e.Role == "you" {
 			gap()
 		}
 	}
-	flush(backgroundTurn(s) && mainBusy(s) && s.Connected && s.Running && u.Transcript == nil)
+	flush(lastRole == "background" && backgroundTurn(s) && mainBusy(s) && s.Connected && s.Running && u.Transcript == nil)
 	if p := s.Progress; u.Transcript == nil && s.Connected && s.Running && draftPhase(p) && (p.Text != "" || p.Truncated) {
 		gap()
 		start := len(out)
@@ -539,7 +734,7 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 		u.cache.draft = cachedDraft{}
 	}
 	if len(out) == 0 && !s.Connected {
-		out = append(out, displayRow{content: textLine("connecting to the host", meta)})
+		out = append(out, displayRow{content: textLine("接続中…", meta)})
 	}
 	return out
 }
@@ -564,22 +759,20 @@ func composer(s Snapshot, u UIState, l layout) ([]line, int, int, int, string) {
 	if label == "cmd" {
 		prompt = joined(u.Theme.roleLine(" "+label+" ", chipColor), textLine(" ", normal), prompt)
 	}
-	textWidth := min(l.text, max(1, l.main-prompt.width()))
+	textWidth := max(1, l.main-prompt.width()-1)
 	placeholder := ""
 	if input == "" {
-		placeholder = "Ask, or type / for commands"
-		if child := focus(u, s); child != "" {
-			placeholder = "Message " + string(s.ID) + " about " + string(child)
-		}
+		placeholder = "Input or /"
+
 		switch {
 		case !s.Connected && s.Status == "connecting":
-			placeholder = "Connecting to the host"
+			placeholder = "接続中"
 		case !s.Connected:
-			placeholder = "Offline; you can keep typing"
+			placeholder = "接続が切れています。入力は続けられます"
 		case runtime(s) == "stopped":
-			placeholder = "Session stopped; /resume continues it"
+			placeholder = "停止済み　/resume で再開"
 		case runtime(s) == "failed":
-			placeholder = "Session failed; see above"
+			placeholder = "会話の開始に失敗しました。原因を確認してください"
 		}
 	}
 	var parts []line
@@ -647,9 +840,15 @@ func composer(s Snapshot, u UIState, l layout) ([]line, int, int, int, string) {
 	start := max(0, cursorRow-limit+1)
 	end := min(len(parts), start+limit)
 	if placeholder != "" {
-		parts[0] = textLine(placeholder, meta).clip(textWidth)
+		parts[0] = textLine(placeholder, visualStyle(dimColor)).clip(textWidth)
 	}
-	rows := make([]line, 0, end-start)
+	rows := make([]line, 0, end-start+1)
+	// Keep transferred files on the same surface as the draft. They
+	// must never appear inside a password field or a command picker.
+	if u.attachments != "" && !u.Secret && u.Picker == nil && u.Sheet == nil && !command && l.height >= 6 {
+		rows = append(rows, textLine("  "+tail(u.attachments, max(1, l.main-3), u.Theme), meta).clip(l.main))
+		cursorRow++
+	}
 	for i, p := range parts[start:end] {
 		prefix := textLine(strings.Repeat(" ", prompt.width()), normal)
 		if i == 0 {
@@ -657,6 +856,7 @@ func composer(s Snapshot, u UIState, l layout) ([]line, int, int, int, string) {
 		}
 		rows = append(rows, joined(prefix, p).clip(l.main))
 	}
+	panelBackground(rows, u.Theme, l.main)
 	return rows, cursorRow - start, min(l.main-1, prompt.width()+cursorCol), len(parts) - (end - start), label
 }
 
@@ -664,24 +864,21 @@ func rule(u UIState, l layout, overflow int, label string) line {
 	value := ""
 	switch {
 	case u.Selected:
-		value = "Type/paste replace   Backspace/Delete erase   Esc/arrows deselect"
+		if l.height < 16 {
+			value = "入力・貼り付けで置換  Esc 選択を解除"
+		}
 	case u.Pasted:
 		value = "pasted: Enter submits; registered commands run"
-	case u.View.effective(l.width+1) == ViewOrchestration:
-		value = fmt.Sprintf("Orchestration: line %d; PgUp/PgDn scroll", u.OrchestrationScroll+1)
+
 	case u.Scroll > 0 || u.Transcript != nil:
 		value = fmt.Sprintf("scrollback: %d lines below; PgDn returns", u.Scroll)
 		if u.Transcript != nil && u.Transcript.Newer {
 			value = fmt.Sprintf("scrollback: %d lines below in page; PgDn continues", u.Scroll)
 		}
 	case u.View == ViewSplit && l.width < 119:
-		value = "Chat; Split returns at 120 columns"
-	case u.Viewer.Selected != "" && u.Viewer.Selected != u.Viewer.ParentID:
-		value = "focus " + string(u.Viewer.Selected)
+		value = "現在は会話のみ。120列以上で分割表示に戻ります。"
 	}
-	if l.tiny && value == "" {
-		value = label
-	}
+
 	if overflow > 0 {
 		if value != "" {
 			value += "  "
@@ -690,7 +887,7 @@ func rule(u UIState, l layout, overflow int, label string) line {
 	}
 	mark := u.Theme.symbol("─", "-")
 	if value == "" {
-		return textLine(strings.Repeat(mark, l.width), meta)
+		return nil
 	}
 	value = tail(value, max(0, l.width-4), u.Theme)
 	return textLine(mark+" "+value+" "+strings.Repeat(mark, max(0, l.width-uniseg.StringWidth(value)-3)), meta).clip(l.width)
@@ -699,11 +896,10 @@ func keybar(s Snapshot, u UIState, l layout) line {
 	var value string
 	switch {
 	case u.Selected:
-		value = "Type/paste replace  Backspace/Delete erase  Esc/arrows deselect"
+		value = "入力・貼り付けで置換  Esc 選択を解除"
 	case u.Busy:
-		value = "^C cancel waiting   ^D detach"
-	case focus(u, s) != "":
-		value = u.Theme.symbol("⏎", "enter") + " send to " + string(s.ID) + "   /child-cancel"
+		value = "Ctrl+C 待機を中止　Ctrl+D 画面を閉じる"
+
 	default:
 		return nil
 	}
@@ -713,38 +909,10 @@ func keybar(s Snapshot, u UIState, l layout) line {
 // A slash menu or picker has one boundary, above its choices and input.
 // Keep the actions with the title so they never separate items from input.
 func panelRule(u UIState, l layout, overflow int, hasCandidates bool) line {
-	title, keys := "コマンド", "Enter 開く  Esc 閉じる"
-	if p := u.Picker; p != nil {
-		title = pickerTitle(p, u.Theme)
-		keys = "Enter 決定  Esc 戻る"
-		switch {
-		case p.Kind == "response-export":
-			keys = "Enter 書き出す  Esc 戻る"
-		case p.Kind == "file" || p.Kind == "copy" || strings.Contains(p.Hint, "Enter") || strings.Contains(p.Hint, "Esc "):
-			// These pickers have their own per-step actions.
-			keys = ""
-		}
-	} else {
-		if u.Busy {
-			keys = "^C 待機を中止  ^D 切離"
-		} else if u.Selected {
-			keys = "入力・貼り付けで置換  Esc 選択を解除"
-		} else if overflow > 0 {
-			keys = fmt.Sprintf("+%d lines", overflow)
-		} else if !hasCandidates {
-			keys = "Enter 実行"
-		} else if l.width >= 56 {
-			keys += "  ^C 停止  ^D 切離"
-		}
+	if u.Picker == nil && u.Selected {
+		return panelHeading(&Picker{Title: "コマンド", keys: "入力・貼り付けで置換  Esc 選択を解除"}, u.Theme, l.width, true)
 	}
-	mark := u.Theme.symbol("─", "-")
-	start := textLine(mark+" "+tail(title, max(0, l.width-4), u.Theme)+" ", warningStyle).clip(l.width)
-	space := l.width - start.width()
-	var end line
-	if keys != "" && uniseg.StringWidth(keys)+4 <= space {
-		end = textLine(" "+keys+" ", normal)
-	}
-	return joined(start, textLine(strings.Repeat(mark, space-end.width()), meta), end)
+	return panelHeading(u.Picker, u.Theme, l.width, hasCandidates)
 }
 
 // Group the command input and its choices even when conversation text
@@ -770,6 +938,11 @@ func panelBackground(rows []line, t Theme, width int) {
 
 func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	l := makeLayout(width, height)
+	if p := u.Picker; p != nil && p.Kind == "command" && len(p.Commands) > 0 && p.Commands[0] == "/stop main" {
+		next := stopPicker(s, u)
+		next.Selection, next.Offset = p.Selection, p.Offset
+		u.Picker = next
+	}
 	if u.Now.IsZero() {
 		u.Now = time.Now()
 	}
@@ -777,8 +950,19 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	if u.Picker != nil && u.Picker.Kind == "purposes" {
 		return renderPurposeEditor(u, l, view)
 	}
+	if u.Parent == nil {
+		for i := range u.Viewer.Rows {
+			if u.Viewer.Rows[i].ID == s.ID {
+				u.Parent = &u.Viewer.Rows[i]
+				break
+			}
+		}
+	}
 	if u.analysis != nil {
 		return renderAnalysisScreen(u, l, view)
+	}
+	if u.usageOpen() {
+		return renderUsageScreen(s, u, l, view)
 	}
 	if u.cache != nil {
 		if f, ok := u.cache.inputFrame(s, u, width, height); ok {
@@ -797,14 +981,6 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 		var temporary bodyCache
 		u.index = temporary.prepare(s, u)
 	}
-	if u.Parent == nil {
-		for i := range u.Viewer.Rows {
-			if u.Viewer.Rows[i].ID == s.ID {
-				u.Parent = &u.Viewer.Rows[i]
-				break
-			}
-		}
-	}
 	f := Frame{Width: l.width, Height: l.height}
 	f.View = view
 	f.HideCursor = u.Picker != nil && u.Picker.Kind != "file"
@@ -812,6 +988,10 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 		return f
 	}
 	if width < 20 || height < 6 {
+		if u.Review != nil && u.Review.Open {
+			f.paintReview(make([]line, f.Height), u)
+			return f
+		}
 		hasCandidates := len(menuOptions(s, u)) > 0
 		if (u.Picker != nil || hasCandidates) && l.height >= 3 {
 			// This compact layout has no transcript. Replace the ordinary
@@ -831,7 +1011,11 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 				f.Lines = append(f.Lines, row.clip(l.width).paint(u.Theme))
 			}
 		} else {
-			f.Lines = append(f.Lines, header(s, u, l).paint(u.Theme))
+			heading := header(s, u, l)
+			if l.height > 1 && u.Review != nil && u.Review.Badge != "" {
+				f.reviewBadgeHit(heading)
+			}
+			f.Lines = append(f.Lines, heading.paint(u.Theme))
 		}
 		if f.HideCursor {
 			for len(f.Lines) < l.height-1 {
@@ -864,11 +1048,7 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 		}
 		return f
 	}
-	inputLayout := l
-	if view == ViewSplit {
-		inputLayout = applySplitWidths(l, u.splitConfig)
-	}
-	input, cy, cx, overflow, label := composer(s, u, inputLayout)
+	input, cy, cx, overflow, label := composer(s, u, l)
 	panel := u.Picker != nil || (label == "cmd" && u.Sheet == nil)
 	if f.HideCursor {
 		// Only file completion still edits the underlying composer.
@@ -876,9 +1056,10 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	}
 	full := l
 	if f.View == ViewChat {
-		// Chat is the conversation alone: use the whole width, not the
-		// 100-column reading width the other views keep.
-		l.text = max(1, l.main-2)
+		// Center the reading column, never individual lines. The two-cell
+		// gutter travels with the body. Header, dock and editor stay full width.
+		l.text = min(chatReadingColumns, max(1, l.main-2))
+		f.ConversationX = max(0, (l.main-l.text-2)/2)
 	}
 	if f.View == ViewSplit {
 		l = applySplitWidths(l, u.splitConfig)
@@ -901,10 +1082,12 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	}
 	dockUI := u
 	if f.View == ViewOrchestration && dockUI.Busy {
-		dockUI.Outbox = "request pending"
+		dockUI.Outbox = "処理結果を待っています。"
 	}
 	states := stateDock(s, dockUI, l)
 	notifications := notificationDock(dockUI, l)
+
+	// Both Split panes start on the same row below the header gap.
 	blank := 0
 	if l.height >= 20 {
 		blank = 1
@@ -970,9 +1153,6 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	}
 	title := ""
 	if u.Sheet != nil {
-		if u.Sheet.usage {
-			u.Sheet = usageSheet(s, u, l.main, u.Sheet.Offset)
-		}
 		title = u.Sheet.Title
 		if u.Theme.ASCII {
 			title = strings.ReplaceAll(title, " · ", " / ")
@@ -998,9 +1178,22 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 		gap = 1
 	}
 	room := max(0, l.height-1-blank-footer-len(dock)-len(choices)-gap)
-	pulseRow := pulse(s, u, l)
-	if f.View == ViewOrchestration {
-		pulseRow = nil
+	var topology OrchestrationSnapshot
+	if f.View != ViewChat {
+		if u.cache != nil {
+			topology.cards, topology.beads = u.cache.workCards(s, u)
+		} else {
+			topology.cards, topology.beads = buildWorkCards(s, u.Viewer, u.Now, u.displayNames, u.displayRouteMarks)
+		}
+	}
+	// Compact Split always starts with the main card. Leave the chat
+	// status in place if the card cannot fit or has no reliable state.
+	railHeight := room + gap + len(dock)
+	mainVisible := f.View == ViewSplit && railHeight >= 4 && len(topology.cards) > 0 &&
+		topology.cards[0].foreground && topology.cards[0].now != ""
+	var pulseRow line
+	if f.View == ViewChat || (f.View == ViewSplit && !mainVisible) {
+		pulseRow = pulse(s, u, l)
 	}
 	conversationRoom := room
 	if pulseRow != nil {
@@ -1008,6 +1201,9 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	}
 	f.ConversationHeight = conversationRoom
 	f.ConversationY, f.ConversationWidth = 1+blank, l.main
+	if f.View == ViewChat {
+		f.ConversationWidth = min(l.main, l.text+2)
+	}
 	var body []displayRow
 	if f.View != ViewOrchestration {
 		if u.cache != nil {
@@ -1029,27 +1225,25 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 		headerRow = header(s, u, l)
 	}
 	rows := []line{headerRow}
-	if blank > 0 {
+	for range blank {
 		rows = append(rows, nil)
-	}
-	var topology OrchestrationSnapshot
-	if f.View != ViewChat {
-		if u.cache != nil {
-			topology.cards, topology.beads = u.cache.workCards(s, u)
-		} else {
-			topology.cards, topology.beads = buildWorkCards(s, u.Viewer, u.Now, u.displayNames, u.displayRouteMarks)
-		}
 	}
 	if f.View == ViewOrchestration {
 		var pane []line
-		f.OrchestrationHeight = conversationRoom
-		pane, f.OrchestrationOffset, f.OrchestrationMax = orchestrationPane(topology, u, l.main, conversationRoom, false)
+		f.OrchestrationY, f.OrchestrationHeight = f.ConversationY, conversationRoom
+		pane, f.OrchestrationOffset, f.OrchestrationMax = f.cardPane(topology, u, l.main, conversationRoom, false)
 		u.OrchestrationScroll = f.OrchestrationOffset
 		rows = append(rows, pane...)
 	} else {
 		for _, r := range visible {
-			if r.work != nil {
-				r.content = r.work.rowWithMark(marksFor(u, s), l.text, u.Theme, true, u.Now.UnixMilli())
+			if r.work != nil && r.work.active {
+				if r.role == "work" {
+					// Keep the disclosure control and click target stationary
+					// while the work starts, animates and completes.
+					r.seam = u.Theme.spinner(u.Now.UnixMilli())
+				} else {
+					r.content = r.work.rowWithMark(marksFor(u, s), l.text, u.Theme, true, u.Now.UnixMilli())
+				}
 			}
 			rows = append(rows, l.row(r))
 		}
@@ -1068,12 +1262,8 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 		railTop := 1 + blank
 		var rail []line
 		if f.View == ViewSplit {
-			railTop = 1
-			if blank > 0 {
-				rows[1] = textLine("Chat", strong)
-			}
-			f.OrchestrationHeight = len(rows) - railTop
-			rail, f.OrchestrationOffset, f.OrchestrationMax = orchestrationPane(topology, u, l.rail, f.OrchestrationHeight, true)
+			f.OrchestrationY, f.OrchestrationHeight = railTop, len(rows)-railTop
+			rail, f.OrchestrationOffset, f.OrchestrationMax = f.cardPane(topology, u, l.rail, f.OrchestrationHeight, true)
 		} else {
 			rail = childRail(s, u, l, len(rows)-railTop)
 		}
@@ -1090,7 +1280,7 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	if panel {
 		rows = append(rows, panelRule(u, full, overflow, hasCandidates))
 		panelBackground(choices, u.Theme, full.width)
-		panelBackground(input, u.Theme, full.width)
+
 		rows = append(rows, choices...)
 	} else {
 		rows = append(rows, rule(u, full, overflow, label))
@@ -1106,8 +1296,37 @@ func RenderFrame(s Snapshot, u UIState, width, height int) Frame {
 	} else {
 		rows = append(rows, statisticsBar(s, u, full))
 	}
-	for _, r := range rows[:min(len(rows), l.height)] {
-		f.Lines = append(f.Lines, r.clip(l.width).paint(u.Theme))
+	// Reuse one plain inset for the frame instead of allocating a row
+	// of styled padding cells for each visible history line.
+	inset := strings.Repeat(" ", f.ConversationX)
+	if u.Review != nil && u.Review.Open {
+		if inset != "" {
+			margin := textLine(inset, normal)
+			for i := f.ConversationY; i < f.ConversationY+len(visible); i++ {
+				rows[i] = joined(margin, rows[i].clip(f.ConversationWidth))
+			}
+		}
+		f.paintReview(rows, u)
+		return f
+	}
+	if u.cardUI.selected != "" && f.paintCardDetail(rows, topology.cards, s, u) {
+		return f
+	}
+	if u.Review != nil && u.Review.Badge != "" {
+		f.reviewBadgeHit(headerRow)
+	}
+	for i, r := range rows[:min(len(rows), l.height)] {
+		if inset != "" && i >= f.ConversationY && i < f.ConversationY+len(visible) {
+			f.Lines = append(f.Lines, inset+r.clip(f.ConversationWidth).paint(u.Theme))
+		} else {
+			f.Lines = append(f.Lines, r.clip(l.width).paint(u.Theme))
+		}
+		// No extra glyph walk for the ordinary, link-free row. Restrict hits
+		// to visible conversation text, excluding persistent UI and overlays.
+		if u.Theme.Hyperlinks && !panel && i >= f.ConversationY && i < f.ConversationY+len(visible) &&
+			strings.Contains(f.Lines[i], "\x1b]8;;") {
+			f.recordLinks(i+1, r)
+		}
 	}
 	f.CursorY = min(f.CursorY, l.height-1)
 	if u.cache != nil {

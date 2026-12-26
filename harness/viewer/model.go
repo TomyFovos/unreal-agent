@@ -35,9 +35,10 @@ type decodedChild struct {
 }
 
 type childAttempt struct {
-	id     operation.ID
-	rework uint64
-	launch LaunchState
+	id       operation.ID
+	rework   uint64
+	launch   LaunchState
+	approval bool
 }
 
 // The edge keeps the original handle, even if the snapshot arrives in ID
@@ -49,7 +50,7 @@ func (p *projection) rememberAttempt(child Child, id operation.ID) {
 	if p.attempts == nil {
 		p.attempts = make(map[operation.ID]childAttempt)
 	}
-	p.attempts[child.handle] = childAttempt{id, child.rework, child.Launch}
+	p.attempts[child.handle] = childAttempt{id, child.rework, child.Launch, child.ParentApprovalPending}
 }
 
 func (p *projection) childStatus(handle operation.ID, status operation.Status) operation.Status {
@@ -84,6 +85,7 @@ type projection struct {
 	responses            map[responseKey]bool
 	usage                Usage
 	lastUsage            Usage
+	lastContext          CallContext
 	outputTPS            float64
 	outputTPSKnown       bool
 	observedRework       uint64
@@ -493,6 +495,9 @@ func (m *Model) observeItem(p *projection, item host.HistoryItem, keepRecent boo
 			p.selection = sessionstore.SelectionFromConfiguration(data.Configuration)
 		} else if data.Kind == sessionstore.HostRuntimeApplied && data.Selection != nil {
 			copy := *data.Selection
+			if p.selection == nil || p.selection.Model != copy.Model || p.selection.Provider != copy.Provider {
+				p.clearLastResponse()
+			}
 			p.selection = &copy
 			p.observedModel = ""
 			if copy.Binding != "" {
@@ -510,6 +515,7 @@ func (m *Model) observeItem(p *projection, item host.HistoryItem, keepRecent boo
 		p.operationRawCapacity = 0
 		p.managedPolicyMode = ""
 		p.selection = nil
+		p.clearLastResponse()
 		p.observedModel = ""
 		clear(p.oldModelHandles)
 	case sessionstore.ModelResponse:
@@ -525,16 +531,7 @@ func (m *Model) observeItem(p *projection, item host.HistoryItem, keepRecent boo
 		if !p.responses[key] {
 			p.responses[key] = true
 			addUsage(&p.usage, data.Response.Usage)
-			p.lastUsage = Usage{}
-			addUsage(&p.lastUsage, data.Response.Usage)
-			var rate float64
-			var known bool
-			if g := data.Response.Generation; g != nil {
-				rate, known = g.OutputTPS()
-			}
-			if known || !p.lastUsage.Known || !llm.ReportedTokens(data.Response.Usage).OutputKnown {
-				p.outputTPS, p.outputTPSKnown = rate, known
-			}
+			p.observeLastResponse(data.Response)
 		}
 		for _, out := range data.Response.Output {
 			if msg, ok := out.Data.(llm.Message); ok && msg.Role == llm.RoleAssistant {
@@ -627,6 +624,35 @@ func shortUnicode(s string, limit int) string {
 	}
 	return s[:end] + "..."
 }
+
+func (p *projection) observeLastResponse(r llm.Response) {
+	g := r.Generation
+	// Late responses still count toward total spend. Do not combine their
+	// usage with the window or throughput of the newly selected model.
+	if g != nil && g.Model != "" && p.selection != nil && g.Model != p.selection.Model {
+		return
+	}
+	p.lastUsage, p.lastContext = Usage{}, CallContext{}
+	addUsage(&p.lastUsage, r.Usage)
+	var rate float64
+	var known bool
+	if g != nil {
+		rate, known = g.OutputTPS()
+		if g.ContextKnown {
+			p.lastContext.Input, p.lastContext.Known = g.ContextInput()
+		}
+		p.lastContext.Window = max(0, g.ContextWindow)
+	}
+	if known || !p.lastUsage.Known || !llm.ReportedTokens(r.Usage).OutputKnown {
+		p.outputTPS, p.outputTPSKnown = rate, known
+	}
+}
+
+func (p *projection) clearLastResponse() {
+	p.lastUsage, p.lastContext = Usage{}, CallContext{}
+	p.outputTPS, p.outputTPSKnown = 0, false
+}
+
 func addUsage(total *Usage, u llm.Usage) {
 	total.Responses++
 	for _, field := range u.Unknown {
@@ -703,7 +729,7 @@ func (m *Model) base(id session.ID, p *projection, now time.Time) Row {
 		}
 	}
 	r.Usage = p.usage
-	r.LastUsage = p.lastUsage
+	r.LastUsage, r.LastContext = p.lastUsage, p.lastContext
 	r.OutputTPS = p.outputTPS
 	r.OutputTPSKnown = p.outputTPSKnown
 	r.Usage.Partial = r.Usage.Partial || p.more || p.resync
@@ -790,6 +816,9 @@ func (m *Model) rows(now time.Time) []Row {
 				r.ParentOperationID = op.ID
 				r.ParentOperationStatus = p.childStatus(op.ID, op.Status)
 				r.Label = child.Label
+				r.PurposeID, r.Layer = child.PurposeID, child.Layer
+				r.PurposeMaxActive, r.PurposeMaxPerParent = child.PurposeMaxActive, child.PurposeMaxPerParent
+				r.ParentApprovalPending = child.ParentApprovalPending
 				r.Launch = child.Launch
 				// The parent's attempt can advance while the child still has its
 				// previous Finish in the display cache (including a retired display).
@@ -797,6 +826,7 @@ func (m *Model) rows(now time.Time) []Row {
 				// peer input is committed. Do not mutate the saved child projection.
 				if attempt, ok := p.attempts[op.ID]; ok {
 					r.ParentAttemptID, r.Launch = attempt.id, attempt.launch
+					r.ParentApprovalPending = attempt.approval
 					if r.ObservedRework < attempt.rework {
 						if !terminal(r.ParentOperationStatus) && r.Launch == "" {
 							r.Launch = Launching
@@ -805,11 +835,14 @@ func (m *Model) rows(now time.Time) []Row {
 						r.Activity, r.ActivityIsModel, r.ModelPhase = "", false, ""
 						r.Elapsed, r.Operations, r.RecentActivity = Duration{}, nil, nil
 						r.UsageWaitUntil, r.LastActivityAt = time.Time{}, time.Time{}
-						r.OutputTPSKnown, r.OutputTPS, r.LastUsage = false, 0, Usage{}
+						r.OutputTPSKnown, r.OutputTPS, r.LastUsage, r.LastContext = false, 0, Usage{}, CallContext{}
 					}
 				}
 				if terminal(r.ParentOperationStatus) || r.ParentOperationStatus == operation.StatusCanceling || r.Finish != nil || r.End != nil || r.Launch == Launching && (!r.LastActivityAt.IsZero() || r.ModelPhase != "" || !r.UsageWaitUntil.IsZero()) {
 					r.Launch = ""
+				}
+				if terminal(r.ParentOperationStatus) || p.runtime == RuntimeStopped || r.Finish != nil || r.End != nil {
+					r.ParentApprovalPending = false
 				}
 				if terminal(r.ParentOperationStatus) || p.runtime == RuntimeStopped {
 					r.ModelPhase = ""

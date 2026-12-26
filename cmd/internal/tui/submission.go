@@ -11,14 +11,21 @@ import (
 // A retry resumes this exact request, including its generation and input
 // IDs. Only /stop main+sub has two steps (interrupt, then cancel children).
 type submission struct {
-	generation string
-	inputs     []inbox.Input
-	next       int
+	legacyReply bool
+	generation  string
+	inputs      []inbox.Input
+	next        int
 }
 
 func (b submission) submit(ctx context.Context, client Client, id session.ID) commandResult {
 	for ; b.next < len(b.inputs); b.next++ {
-		_, err := client.Submit(ctx, id, b.generation, b.inputs[b.next])
+		in := b.inputs[b.next]
+		if b.legacyReply {
+			// Retain the locator locally for retry and dismissal. Older Hosts
+			// understand only the quoted reply as ordinary external input.
+			in.AnswerTo = ""
+		}
+		_, err := client.Submit(ctx, id, b.generation, in)
 		if err == nil {
 			continue
 		}

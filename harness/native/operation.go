@@ -43,6 +43,26 @@ func NewHandler(ctx context.Context, executor Executor, sessionID string) (*Hand
 	ctx, cancel := context.WithCancel(ctx)
 	return &Handler{ctx: ctx, cancel: cancel, executor: executor, namespace: sessionID, jobs: make(map[operation.ID]context.CancelFunc), updates: make(chan operation.Operation)}, nil
 }
+
+// PermissionFilePath resolves the actual mutation target for a reusable
+// human approval. The executor still checks policy and revision at execution.
+func (h *Handler) PermissionFilePath(plan operation.RemoteJobPlan) (string, error) {
+	if plan.Type != PlanType || plan.Version != Version {
+		return "", operation.ErrUnsupported
+	}
+	var request Request
+	if err := json.Unmarshal(plan.Data, &request); err != nil {
+		return "", err
+	}
+	if request.Action != "write" && request.Action != "edit" {
+		return "", operation.ErrUnsupported
+	}
+	if err := request.Validate(); err != nil {
+		return "", err
+	}
+	return h.executor.Files.Path(request.Path)
+}
+
 func (h *Handler) RemoteJobPlanType() operation.RemoteJobPlanType       { return PlanType }
 func (h *Handler) RemoteJobPlanVersion() operation.RemoteJobPlanVersion { return Version }
 func (h *Handler) RemoteJobUpdates() <-chan operation.Operation         { return h.updates }

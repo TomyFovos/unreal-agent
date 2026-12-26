@@ -12,7 +12,7 @@ import (
 // Inspect the canonical plan, not a provider-supplied tool label. Unknown/custom
 // plans are privileged by default. Classifying as read-only grants no resource
 // beyond the immutable read-only baseline.
-func humanPermissionRequest(op Operation) permission.Request {
+func humanPermissionRequest(op Operation, handlers ...RemoteJobHandler) permission.Request {
 	r := permission.Request{ID: string(op.ID), Tool: op.ToolName, Privileged: true, Scope: "operation resources (operator maximum policy)"}
 	if r.Tool == "" {
 		r.Tool = string(op.Type)
@@ -27,12 +27,14 @@ func humanPermissionRequest(op Operation) permission.Request {
 	case TypeShell:
 		r.Tool = "Bash"
 		r.Scope = "AMBIENT filesystem, network, environment, credentials and shared mounts; no OS sandbox"
-		// Show the human the command being approved. Scope is display text
-		// only; approval is still per Operation.
+		// Use the actual invocation, never the display preview. If the
+		// preview omitted or folded anything, only allow a one-off answer.
 		if state, err := DecodeShellState(op); err == nil && strings.TrimSpace(state.Input.Command) != "" {
 			r.Scope = shellScope(state.Input.Command)
 			if permission.ReadOnlyCommand(state.Input.Command) {
 				r.Privileged, r.ReadOnlyCommand = false, true
+			} else if state.Phase == "" && validateShellState(state) == nil && r.Scope == "$ "+state.Input.Command {
+				r.RememberKey = permission.ShellRememberKey(state.Input.Shell, state.Input.Directory, state.Input.Command)
 			}
 		}
 	case TypeRemoteJob:
@@ -60,15 +62,21 @@ func humanPermissionRequest(op Operation) permission.Request {
 				Action string `json:"action"`
 				Path   string `json:"path"`
 			}
-			if json.Unmarshal(state.Plan.Data, &plan) == nil && (plan.Action == "write" || plan.Action == "edit") {
+			if json.Unmarshal(state.Plan.Data, &plan) != nil {
+				break
+			}
+			switch plan.Action {
+			case "write", "edit":
 				r.Tool = plan.Action
 				r.Scope = "native workspace file mutation"
 				// Name the file, as the shell names its command.
 				if path := strings.TrimSpace(plan.Path); path != "" {
 					r.Scope = clipScope(plan.Action + " " + path)
+					if r.Scope == plan.Action+" "+plan.Path && len(state.Handle) == 0 {
+						r.RememberKey = nativeFileRememberKey(handlers, state.Plan, plan.Action)
+					}
 				}
-			}
-			if json.Unmarshal(state.Plan.Data, &plan) == nil && (plan.Action == "read" || plan.Action == "grep" || plan.Action == "glob") {
+			case "read", "grep", "glob":
 				r.Privileged = false
 				r.Tool = plan.Action
 				r.Scope = "read-only workspace files"
@@ -102,4 +110,30 @@ func clipScope(text string) string {
 		cut--
 	}
 	return text[:cut] + "…"
+}
+
+// Resolve relative paths against the same workspace as the native executor.
+// Neither the caller's working directory nor the provider's tool label is
+// authoritative. Unrecognized handlers can still ask for a one-time permit.
+func nativeFileRememberKey(handlers []RemoteJobHandler, plan RemoteJobPlan, action string) string {
+	var match RemoteJobHandler
+	for _, h := range handlers {
+		if h != nil && h.RemoteJobPlanType() == plan.Type && h.RemoteJobPlanVersion() == plan.Version {
+			if match != nil {
+				return ""
+			}
+			match = h
+		}
+	}
+	resolver, ok := match.(interface {
+		PermissionFilePath(RemoteJobPlan) (string, error)
+	})
+	if !ok {
+		return ""
+	}
+	path, err := resolver.PermissionFilePath(plan)
+	if err != nil {
+		return ""
+	}
+	return permission.FileRememberKey("native", action, path)
 }

@@ -95,7 +95,7 @@ func TestRunModelAndAnalyzePickersCancelScrollConfirmExportAndLiveUpdates(t *tes
 			pick("Model 0")
 			keys <- Key{Name: "escape"}
 			waitFor(t, func() bool {
-				return !strings.Contains(out.text(), "Reasoning effort") && !strings.Contains(out.text(), "Model 0")
+				return !strings.Contains(out.text(), "Effort") && !strings.Contains(out.text(), "Model 0")
 			})
 			select {
 			case <-selected:
@@ -113,7 +113,10 @@ func TestRunModelAndAnalyzePickersCancelScrollConfirmExportAndLiveUpdates(t *tes
 			keys <- Key{Name: "tab"}
 			pick("max")
 			keys <- Key{Name: "enter"}
-			pick("Off (Standard)")
+			pick("Off")
+			if strings.Contains(out.text(), "Off (Standard)") {
+				t.Fatal("Fast off still shows the obsolete standard label")
+			}
 			select {
 			case <-selected:
 				t.Fatal("model committed before Fast confirmation")
@@ -122,9 +125,9 @@ func TestRunModelAndAnalyzePickersCancelScrollConfirmExportAndLiveUpdates(t *tes
 			keys <- Key{Name: "escape"}
 			pick("max")
 			keys <- Key{Name: "enter"}
-			pick("Off (Standard)")
+			pick("Off")
 			keys <- Key{Name: "down"}
-			pick("On (higher usage)")
+			pick("On（利用量が増えます）")
 			keys <- Key{Name: "enter"}
 			var choice sessionstore.RuntimeSelection
 			select {
@@ -177,18 +180,24 @@ func TestRunModelAndAnalyzePickersCancelScrollConfirmExportAndLiveUpdates(t *tes
 			case <-time.After(3 * time.Second):
 				t.Fatal("export picker unreachable")
 			}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "Analysis exported") })
+			waitFor(t, func() bool { return strings.Contains(out.text(), "分析データを書き出しました") })
 			command("/analyze")
 			pick("Overview")
 			keys <- Key{Name: "down"}
 			pick("Usage")
 			keys <- Key{Name: "enter"}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "Analysis · Usage") })
+			waitFor(t, func() bool { return strings.Contains(out.text(), "Usage") && strings.Contains(out.text(), "D details") })
 			f.mu.Lock()
 			f.view.Revision = 3
 			f.view.History.Items = append(f.view.History.Items, host.HistoryItem{Sequence: 4, Kind: sessionstore.ItemTurn, Data: session.Turn{ID: "turn", RuntimeRevision: 1}}, host.HistoryItem{Sequence: 5, Kind: sessionstore.ItemModelResponse, Data: sessionstore.ModelResponse{TurnID: "turn", Response: llm.Response{Usage: llm.Usage{InputTokens: 7, OutputTokens: 2}}}})
 			f.mu.Unlock()
 			f.events <- host.Event{Generation: "g", Revision: 3, Kind: "item"}
+			// Wider charts represent the breakdown graphically. The same
+			// measured values remain available in the detail view at any width.
+			waitFor(t, func() bool {
+				return strings.Contains(out.text(), "U: uncached") && strings.Contains(out.text(), "O: output")
+			})
+			keys <- Key{Text: "d"}
 			waitFor(t, func() bool { return strings.Contains(out.text(), "R 0  W 0  U 7  O 2") })
 			keys <- Key{Name: "escape"}
 			pick("Usage")

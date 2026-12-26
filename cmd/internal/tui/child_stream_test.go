@@ -227,7 +227,7 @@ func TestOrchestrationDeepSeekWorkerStream(t *testing.T) {
 		}
 	}
 	waitWorker(host.ModelRequesting, 1)
-	if got := frameText(RenderFrame(s, u, 150, 28)); !strings.Contains(got, u.Theme.spinner(u.Now.UnixMilli())+" 考え中") {
+	if got := frameText(RenderFrame(s, u, 150, 28)); !strings.Contains(got, "考え中") {
 		t.Fatal("worker did not show request start", got)
 	}
 	close(delta)
@@ -281,18 +281,18 @@ func TestOrchestrationDeepSeekWorkerStream(t *testing.T) {
 	var workerLine, leadLine string
 	for i, line := range frame[:len(frame)-1] {
 		switch {
-		case strings.Contains(line, briefTitle) && strings.Contains(line, workerModel):
-			workerLine = frame[i+1]
+		case strings.Contains(line, workerModel) && i > 0 && strings.Contains(frame[i-1], briefTitle):
+			workerLine = line + " " + frame[i+1]
 		case strings.Contains(line, leadModel):
-			leadLine = frame[i+1]
+			leadLine = line
 		}
 	}
-	for _, want := range []string{u.Theme.spinner(u.Now.UnixMilli()) + " 生成中", fmt.Sprintf("%.0f t/s · 99.3%%", recordedTPS)} {
+	for _, want := range []string{"生成中", fmt.Sprintf("%.0f t/s  99.3%%", recordedTPS)} {
 		if !strings.Contains(workerLine, want) {
 			t.Fatalf("worker card missing %q: %s", want, workerLine)
 		}
 	}
-	if strings.Contains(workerLine, "ephemeral worker draft") || !strings.Contains(leadLine, "t/s · 90.0%") {
+	if strings.Contains(workerLine, "ephemeral worker draft") || !strings.Contains(leadLine, "t/s  90.0%") {
 		t.Fatal("unexpected draft or Codex lead statistics", workerLine, leadLine)
 	}
 	close(complete)

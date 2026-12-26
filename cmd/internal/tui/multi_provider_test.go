@@ -69,7 +69,7 @@ func TestMultiProviderPickerNamespacesCancelAndConfirm(t *testing.T) {
 			waitFor(t, func() bool { return strings.Contains(out.text(), "Codex model") })
 			keys <- Key{Name: "enter"}
 			waitFor(t, func() bool {
-				return strings.Contains(out.text(), "Reasoning effort") && strings.Contains(out.text(), "medium")
+				return strings.Contains(out.text(), "Effort") && strings.Contains(out.text(), "medium")
 			})
 			select {
 			case <-chosen:
@@ -78,7 +78,7 @@ func TestMultiProviderPickerNamespacesCancelAndConfirm(t *testing.T) {
 			}
 			keys <- Key{Name: "escape"}
 			waitFor(t, func() bool {
-				return strings.Contains(out.text(), "Codex model") && !strings.Contains(out.text(), "Reasoning effort")
+				return strings.Contains(out.text(), "Codex model") && !strings.Contains(out.text(), "Effort")
 			})
 			if strings.Contains(out.text(), "Claude model") {
 				t.Fatal("cross-provider alias/current entry leaked into catalog")

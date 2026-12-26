@@ -94,6 +94,7 @@ type Plan struct {
 	Notify       bool `json:",omitzero"`
 	UsageReceipt bool `json:",omitzero"`
 	InspectAll   bool `json:",omitzero"`
+	PlannedCount int  `json:",omitzero"`
 	WaitSeconds  int  `json:",omitzero"`
 }
 type ChildConfig struct {
@@ -282,6 +283,9 @@ func (p Plan) Validate() error {
 	if p.Version != 1 || p.ParentID == "" || len(p.Text) > 32768 {
 		return fmt.Errorf("invalid subagent plan")
 	}
+	if p.PlannedCount < 0 || (p.PlannedCount != 0 && p.Action != "purposes") {
+		return fmt.Errorf("planned_count applies only to purpose discovery")
+	}
 	switch p.Action {
 	case "start":
 		if p.Brief.BudgetSteps < 0 {
@@ -306,7 +310,7 @@ func (p Plan) Validate() error {
 		if p.Handle == "" {
 			return fmt.Errorf("child operation handle is required")
 		}
-	case "list", "purposes":
+	case "list", "purposes", "providers":
 	case "wait":
 		if p.WaitSeconds < 0 {
 			return fmt.Errorf("timeout_seconds must be nonnegative")

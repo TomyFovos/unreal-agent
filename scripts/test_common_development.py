@@ -476,8 +476,8 @@ class CommonDevelopmentTests(unittest.TestCase):
                 try: output += os.read(master, 4096)
                 except OSError: break
         self.assertEqual(process.wait(timeout=10), 0)
-        self.assertIn(b"Quick Start", output)
-        self.assertIn("Full Access は OS の隔離ではありません。".encode(), output)
+        self.assertNotIn(b"Quick Start", output)
+        self.assertNotIn("Full Access は OS の隔離ではありません。".encode(), output)
         self.assertNotIn("Git公開".encode(), output)
         self.assertNotIn("[Enterで起動]".encode(), output)
         self.assertNotIn(b"# Unreal Agent", output, "detailed README must not display automatically")

@@ -36,7 +36,7 @@ func TestReplyFooterStableThroughToolsStreamingAndReattach(t *testing.T) {
 	bar := func(m *Model) string { return statisticsBar(m.Snapshot(), UIState{}, makeLayout(160, 24)).plain() }
 	push(response(100, 25, 60, 2, false))
 	first := bar(m)
-	if !strings.Contains(first, "25.00%") || !strings.Contains(first, "30.0 tok/s") {
+	if !strings.Contains(first, "25.0%") || !strings.Contains(first, "30.0 tok/s") {
 		t.Fatal(first)
 	}
 	for i := 1; i <= 20; i++ {
@@ -61,11 +61,11 @@ func TestReplyFooterStableThroughToolsStreamingAndReattach(t *testing.T) {
 	if err := tail.apply(v); err != nil {
 		t.Fatal(err)
 	}
-	if got := bar(m); got != bar(tail) || !strings.Contains(got, "81.00%") || !strings.Contains(got, "10.0 tok/s") || !strings.Contains(got, "100/128k") || strings.Count(got, "%") != 1 || len(m.Snapshot().SpeedHistory) != 2 {
+	if got := bar(m); got != bar(tail) || !strings.Contains(got, "81.0%") || !strings.Contains(got, "10.0 tok/s") || !strings.Contains(got, "100/128k") || strings.Count(got, "%") != 1 || len(m.Snapshot().SpeedHistory) != 2 {
 		t.Fatal("expected token-weighted hit rate, generation-weighted speed and final request context", got, bar(tail))
 	}
 	push(sessionstore.HostRecord{Kind: sessionstore.HostRuntimeApplied, Selection: &sessionstore.RuntimeSelection{Provider: "another", Model: "m", ContextWindow: 256000}})
-	if got := bar(m); strings.Contains(got, "81.00%") || strings.Contains(got, "10.0 tok/s") || !strings.Contains(got, "—/256k") {
+	if got := bar(m); strings.Contains(got, "81.0%") || strings.Contains(got, "10.0 tok/s") || !strings.Contains(got, "—/256k") {
 		t.Fatal("previous endpoint mislabeled", got)
 	}
 }

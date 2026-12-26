@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/session"
@@ -17,6 +18,7 @@ type PurposeSource func(context.Context, session.ID) ([]Purpose, error)
 
 type Purpose struct {
 	ID, Name, Role, Description string
+	Disabled                    bool
 	Revision                    uint64
 	First, Next                 *PurposeCandidate
 	Reviews                     []PurposeReview
@@ -47,6 +49,9 @@ type PurposeCandidate struct {
 	Effort          llm.ReasoningEffort
 	Fast            bool
 }
+
+// UnscopedStartNotice applies to direct delegation. Tree admission is still enforced.
+const UnscopedStartNotice = "No purpose ID: purpose parent and concurrency rules do not apply. Session tree limits still apply."
 
 // StartOptions adds attribution to the usual child start. WorkID is an
 // optional correlation key across different attempts at the same assignment.
@@ -81,6 +86,15 @@ func templateForPurpose(templates map[string]Template, role string) string {
 // DescribePurposes is evaluated only upon explicit discovery. Keep the
 // changing catalog and full model preferences out of each model's prompt.
 func (source PurposeSource) DescribePurposes(ctx context.Context, owner session.ID, templates map[string]Template) (string, error) {
+	return source.InspectPurposes(ctx, owner, templates, false, 0)
+}
+
+// InspectPurposes explains hidden choices and compares a planned batch with
+// configured limits. It does not resolve runtimes, reserve slots or start work.
+func (source PurposeSource) InspectPurposes(ctx context.Context, owner session.ID, templates map[string]Template, all bool, plannedCount int) (string, error) {
+	if plannedCount < 0 {
+		return "", &RuntimeError{Code: "invalid_planned_count"}
+	}
 	if source == nil {
 		return "", &RuntimeError{Code: "purposes_unavailable"}
 	}
@@ -97,17 +111,69 @@ func (source PurposeSource) DescribePurposes(ctx context.Context, owner session.
 		Parents      []string        `json:"parents,omitempty"`
 		MaxActive    int             `json:"max_active,omitzero"`
 		MaxPerParent int             `json:"max_per_parent,omitzero"`
+		Exceeds      []string        `json:"exceeds,omitempty"`
 	}
 	var list []summary
-	for _, p := range entries {
-		if p.allowsParent() && templateForPurpose(templates, p.Role) != "" {
-			list = append(list, summary{ID: p.ID, Role: p.Role, Name: p.Name, Description: p.Description, Reviews: p.Reviews,
-				Parents: p.Parents, MaxActive: p.MaxActive, MaxPerParent: p.MaxPerParent,
-			})
-		}
+	type unavailable struct {
+		ID           string   `json:"purpose_id"`
+		Reason       string   `json:"reason"`
+		Parents      []string `json:"parents,omitempty"`
+		MaxActive    int      `json:"max_active,omitzero"`
+		MaxPerParent int      `json:"max_per_parent,omitzero"`
+		Exceeds      []string `json:"exceeds,omitempty"`
 	}
-	data, err := json.Marshal(list)
+	var report struct {
+		Caller      string        `json:"caller_purpose"`
+		Count       int           `json:"planned_count,omitzero"`
+		Available   []summary     `json:"available"`
+		Unavailable []unavailable `json:"unavailable"`
+	}
+	for _, p := range entries {
+		report.Caller = p.CallerPurpose
+		var reason string
+		switch {
+		case p.Disabled:
+			reason = "disabled"
+		case !p.allowsParent():
+			reason = "purpose_parent_mismatch"
+		case templateForPurpose(templates, p.Role) == "":
+			reason = "purpose_role_unavailable"
+		}
+		if reason != "" {
+			if all || plannedCount > 0 {
+				u := unavailable{ID: p.ID, Reason: reason}
+				if !p.Disabled {
+					u.Parents, u.MaxActive, u.MaxPerParent = p.Parents, p.MaxActive, p.MaxPerParent
+					u.Exceeds = p.exceededLimits(plannedCount)
+				}
+				report.Unavailable = append(report.Unavailable, u)
+			}
+			continue
+		}
+		list = append(list, summary{ID: p.ID, Role: p.Role, Name: p.Name, Description: p.Description, Reviews: p.Reviews,
+			Parents: p.Parents, MaxActive: p.MaxActive, MaxPerParent: p.MaxPerParent, Exceeds: p.exceededLimits(plannedCount)})
+	}
+	// Preserve the selectable-only array for existing clients.
+	var result any = list
+	if all || plannedCount > 0 {
+		report.Available, report.Count = list, plannedCount
+		result = report
+	}
+	data, err := json.Marshal(result)
 	return string(data), err
+}
+
+// The request is for a single parent. Configured caps are not a promise of
+// free slots. Actual admission stays in the tree queue.
+func (p Purpose) exceededLimits(n int) []string {
+	var out []string
+	if p.MaxPerParent > 0 && n > p.MaxPerParent {
+		out = append(out, "max_per_parent")
+	}
+	if p.MaxActive > 0 && n > p.MaxActive {
+		out = append(out, "max_active")
+	}
+	return out
 }
 
 // ResolveStart snapshots a purpose once, before runtime binding and queue
@@ -126,7 +192,7 @@ func (o StartOptions) ResolveStart(ctx context.Context, owner session.ID, templa
 			return "", Template{}, err
 		}
 		for _, p := range entries {
-			if p.ID == o.PurposeID {
+			if p.ID == o.PurposeID && !p.Disabled {
 				match = p
 				break
 			}
@@ -141,7 +207,11 @@ func (o StartOptions) ResolveStart(ctx context.Context, owner session.ID, templa
 			} else if match.CallerPurpose == "" {
 				hint = "親の用途が未指定です。指定された用途で統括を起動してください"
 			}
-			return fail("purpose_parent_mismatch", fmt.Sprintf("「%s」は現在の親から起動できません。%s", match.Name, hint))
+			caller := match.CallerPurpose
+			if caller == "" {
+				caller = "未指定"
+			}
+			return fail("purpose_parent_mismatch", fmt.Sprintf("「%s」は現在の親（%s）から起動できません。指定可能な親は %s です。%s", match.Name, caller, strings.Join(match.Parents, ", "), hint))
 		}
 		if name == "" || name == "*" || name == match.Role {
 			name = templateForPurpose(templates, match.Role)

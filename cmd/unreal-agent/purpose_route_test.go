@@ -57,6 +57,15 @@ func TestPurposeRoutingAcrossCLIAndNativeStarts(t *testing.T) {
 	if !strings.Contains(list, "perf-review") || !strings.Contains(list, "性能検証") || strings.Contains(list, `"main"`) || strings.Contains(list, `"implementation"`) || strings.Contains(list, "deepseek") {
 		t.Fatalf("unexpected purpose list %s", list)
 	}
+	diagnostic := h.mustCLI(t, "", "purposes", "--all", "--count", "6")
+	if !strings.Contains(diagnostic, `"caller_purpose":"main"`) || !strings.Contains(diagnostic, `"planned_count":6`) || !strings.Contains(diagnostic, `"purpose_id":"implementation","reason":"disabled"`) || strings.Contains(diagnostic, "deepseek") {
+		t.Fatal("unexpected purpose diagnostics", diagnostic)
+	}
+	for _, invalid := range [][]string{{"purposes", "--count", "0"}, {"purposes", "--count", "-1"}, {"providers", "--all"}} {
+		if _, err := h.cli(t, "", invalid...); err == nil {
+			t.Fatalf("accepted invalid discovery args %v", invalid)
+		}
+	}
 	for _, tc := range []struct{ id, template, code string }{
 		{"implementation", "worker-low", "unknown_purpose"},
 		{"not-registered", "worker-low", "unknown_purpose"},

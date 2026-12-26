@@ -423,7 +423,7 @@ func TestExportPickerNavigationResponsiveAndCommandDiscovery(t *testing.T) {
 				for range len(p.Options) {
 					frame := RenderFrame(idleSnapshot(), UIState{Theme: theme, Picker: p}, size[0], size[1])
 					exportFrameBounds(t, frame, size[0], size[1])
-					if !strings.Contains(frameText(frame), fmt.Sprintf("Turn %d ", p.Responses[p.Selection].TurnNumber)) || frame.CursorY != size[1]-2 {
+					if !strings.Contains(frameText(frame), fmt.Sprintf("第%d回 ", p.Responses[p.Selection].TurnNumber)) || frame.CursorY != size[1]-2 {
 						t.Fatal("picker selection hidden or composer moved", size)
 					}
 					p.Offset = frame.PickerOffset

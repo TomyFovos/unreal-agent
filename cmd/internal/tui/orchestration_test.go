@@ -234,10 +234,10 @@ func TestOrchestrationResponsiveViewsRailComposerAndThemes(t *testing.T) {
 					t.Fatal("invalid terminal text")
 				}
 				if f.View == ViewSplit {
-					if !strings.Contains(sgrRE.ReplaceAllString(f.Lines[1], ""), "Chat") || !strings.Contains(sgrRE.ReplaceAllString(f.Lines[1], ""), "メイン") {
-						t.Fatal("Split headings are not aligned")
+					if f.Lines[1] != "" || f.OrchestrationY != 2 || f.ConversationY != 2 || strings.HasPrefix(sgrRE.ReplaceAllString(f.Lines[2], ""), "Chat") || !strings.Contains(sgrRE.ReplaceAllString(f.Lines[2], ""), "メイン") {
+						t.Fatal("Split panes must start together without a Chat heading")
 					}
-					if strings.Contains(text, "child agents") || !strings.Contains(text, "Chat") || !strings.Contains(text, "メイン") || !strings.Contains(text, "raw-response") {
+					if strings.Contains(text, "child agents") || strings.Contains(text, "Chat") || !strings.Contains(text, "メイン") || !strings.Contains(text, "raw-response") {
 						t.Fatal("Split duplicate rail or missing panes", text)
 					}
 					if strings.Count(text, "child-a") > 1 {
@@ -319,7 +319,8 @@ func TestOrchestrationScrollReachesEveryCardAndSplitKeepsMain(t *testing.T) {
 	}
 	u.View = ViewOrchestration
 	seen := map[string]bool{}
-	for offset := range 100 {
+	last := RenderFrame(s, u, 60, 20).OrchestrationMax
+	for offset := 0; offset <= last; offset++ {
 		u.OrchestrationScroll = offset
 		f := RenderFrame(s, u, 60, 20)
 		for i := range 45 {
@@ -335,8 +336,9 @@ func TestOrchestrationScrollReachesEveryCardAndSplitKeepsMain(t *testing.T) {
 		t.Fatal("unreachable cards", len(seen))
 	}
 	u.View = ViewSplit
+	u.OrchestrationScroll = 0
 	f := RenderFrame(s, u, 120, 24)
-	if !strings.Contains(frameText(f), "task-00") || !strings.Contains(frameText(f), "◆ メイン") || !strings.Contains(frameText(f), "/view orchestration") {
+	if !strings.Contains(frameText(f), "task-00") || !strings.Contains(frameText(f), "メイン") || !strings.Contains(frameText(f), "↓") || f.OrchestrationMax <= 0 {
 		t.Fatal("Split lost cards or overflow count", frameText(f))
 	}
 }
@@ -404,8 +406,8 @@ func TestBackgroundTurnsFoldInTheChat(t *testing.T) {
 			t.Fatalf("missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Count(text, "裏の作業") != 2 {
-		t.Fatalf("each child message run folds on its own:\n%s", text)
+	if strings.Count(text, "裏の作業") != 1 {
+		t.Fatalf("child messages should fold together across replies:\n%s", text)
 	}
 	for _, hidden := range []string{"Child is ready", "詳しくは…", "質問: トークンの有効期限は?", "Child ended: completed"} {
 		if strings.Contains(text, hidden) {
@@ -423,4 +425,53 @@ func cardTestRows(o OrchestrationSnapshot, width int, theme Theme) []line {
 		rows = append(rows, finishedBeads(o.beads, width, theme))
 	}
 	return rows
+}
+
+func TestHeaderSpacerAndSplitWheelBounds(t *testing.T) {
+	s, u := orchestrationFixture()
+	u.Theme = Theme{Depth: ColorTrue}
+	u.cache = &bodyCache{}
+	s.Version, u.Viewer.Version = 1, 1
+	for _, v := range []ViewMode{ViewSplit, ViewChat, ViewOrchestration} {
+		u.View = v
+		for _, h := range []int{19, 20, 24, 40, 19} {
+			f := cachedFrameOracle(t, s, u, 120, h)
+			if f.CursorY != h-2 || len(f.Lines) != h {
+				t.Fatalf("%s/%d cursor %d", v, h, f.CursorY)
+			}
+			if h >= 20 && f.Lines[1] != "" {
+				t.Fatalf("%s/%d no spacer: %q", v, h, f.Lines[1])
+			}
+			if v != ViewSplit {
+				continue
+			}
+			y := 1
+			if h >= 20 {
+				y++
+			}
+			x := f.ConversationWidth + 4
+			if f.OrchestrationY != y || f.overSplitWork(x, y) || !f.overSplitWork(x, y+1) || !f.overSplitWork(x, y+f.OrchestrationHeight) || f.overSplitWork(x, y+f.OrchestrationHeight+1) || f.overSplitWork(x-1, y+1) {
+				t.Fatalf("wrong work bounds at height %d: top %d rows %d", h, f.OrchestrationY, f.OrchestrationHeight)
+			}
+		}
+	}
+}
+
+func TestHeaderContinuousBandAndSplitThreshold(t *testing.T) {
+	s, u := idleSnapshot(), childUI(1)
+	u.View = ViewSplit
+	for _, theme := range []Theme{{Depth: ColorTrue}, {Depth: Color256}, {Depth: Color16}, {Depth: ColorTrue, ASCII: true}} {
+		u.Theme = theme
+		for _, w := range []int{119, 120, 121, 160} {
+			row := header(s, u, makeLayout(w, 24))
+			if row.width() != w-1 || !strings.HasPrefix(row.plain(), " ") || !strings.HasSuffix(row.plain(), " ") || strings.Contains(row.plain(), "裏で作業中") != (w < 120) {
+				t.Fatalf("header at width %d: %q", w, row.plain())
+			}
+			for _, cell := range row {
+				if cell.style.bg != headerBand {
+					t.Fatalf("gap in header background at %q", cell.text)
+				}
+			}
+		}
+	}
 }

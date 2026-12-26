@@ -71,7 +71,7 @@ func TestModelPickerShowsWhyCopilotIsUnavailable(t *testing.T) {
 		return strings.Contains(out.text(), "Provider") && strings.Contains(out.text(), "OpenAI Codex")
 	})
 	// The unusable route is a row with its state and the fix, not a blank.
-	for _, want := range []string{"github-copilot", "auth required", "copilot を起動して /login でログインしてください"} {
+	for _, want := range []string{"github-copilot", "要ログイン", "copilot を起動して /login でログインしてください"} {
 		if !strings.Contains(out.text(), want) {
 			t.Fatalf("/model's Copilot row lacks %q:\n%s", want, out.text())
 		}

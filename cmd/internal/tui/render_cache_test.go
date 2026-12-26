@@ -282,7 +282,18 @@ func TestOffscreenCardRowsAreNotRetainedAcrossScrollOrView(t *testing.T) {
 	s, u := renderSession(8, 80, 3, 0)
 	u.View = ViewOrchestration
 	first := cachedFrameOracle(t, s, u, width, height)
-	if first.OrchestrationMax <= 0 || len(u.cache.cardRows) == 0 || len(u.cache.cardRows) > first.OrchestrationHeight/2+1 {
+	shown := map[session.ID]bool{}
+	for _, h := range first.hits {
+		if !h.fold && h.id != s.ID {
+			shown[h.id] = true
+		}
+	}
+	for id := range u.cache.cardRows {
+		if !shown[id] {
+			t.Fatalf("offscreen card retained %s", id)
+		}
+	}
+	if first.OrchestrationMax <= 0 || len(u.cache.cardRows) == 0 || len(u.cache.cardRows) != len(shown) {
 		t.Fatalf("card cache includes offscreen rows: %d for %d rows", len(u.cache.cardRows), first.OrchestrationHeight)
 	}
 	firstIDs := make(map[session.ID]bool)

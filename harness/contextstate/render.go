@@ -140,8 +140,12 @@ func (s State) render(recentLimit, childWindows int) State {
 	s.Children.Settled = nil
 
 	s.QuestionsToUser.Current = maps.Clone(s.QuestionsToUser.Current)
+	floor := s.QuestionFloor
+	if floor == 0 {
+		floor = s.LastHumanInput + 1
+	}
 	for id, question := range s.QuestionsToUser.Current {
-		if question.Status != QuestionOpen || !question.Marker || itemSequence(question.Locator) <= s.LastHumanInput {
+		if question.Status != QuestionOpen || !question.Marker || itemSequence(question.Locator) < floor {
 			delete(s.QuestionsToUser.Current, id)
 			s.QuestionsToUser.Processed.Count++
 			continue
@@ -158,7 +162,7 @@ func (s State) render(recentLimit, childWindows int) State {
 			}
 		}
 	}
-	s.LastHumanInput = 0
+	s.LastHumanInput, s.QuestionFloor = 0, 0
 
 	var recent []RecentEvent
 	if recentLimit > 0 {

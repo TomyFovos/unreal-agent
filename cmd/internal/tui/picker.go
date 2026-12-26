@@ -5,7 +5,6 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/analysis"
 	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/modelcatalog"
-	"github.com/unreallabsai/unreal-agent/harness/provider"
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
 	"github.com/unreallabsai/unreal-agent/internal/buildfeatures"
 	"slices"
@@ -13,7 +12,15 @@ import (
 )
 
 // Picker is UI-local, using the slash menu's selection window and styles.
+const (
+	advanceKeys = "Esc 戻る   Enter 進む"
+	confirmKeys = "Esc 戻る   Enter 確定"
+	topKeys     = "Esc 閉じる   Enter 決定"
+)
+
 type Picker struct {
+	keys                string
+	applied             int // One-based row of the saved setting. Zero means no setting.
 	versionIndex        int
 	localModels         bool
 	Matrix              *purposeMatrix
@@ -33,6 +40,7 @@ type Picker struct {
 	Providers           []modelcatalog.Provider
 	Responses           []ResponseChoice
 	Views               []ViewMode
+	workRows            []sessionstore.Sequence
 	ToolBridge          bool
 	Messages            []MessageChoice
 	Checked             map[int]bool
@@ -41,17 +49,23 @@ type Picker struct {
 	CopyOlder           bool
 }
 
+func exportMenu() *Picker {
+	return commandPicker("会話の書き出し", []string{"最新の応答", "会話全体（会話ID・利用統計などを含む）", "選択する..."}, []string{"/export last", "/export all", "/export pick"})
+}
+
 func responseExportPicker(choices []ResponseChoice) *Picker {
-	p := &Picker{Kind: "response-export", Title: "Export response", Responses: choices}
+	menu := exportMenu()
+	menu.Selection = 2
+	p := &Picker{Kind: "response-export", Title: "応答一覧", Responses: choices, back: menu}
 	for _, choice := range choices {
-		label := fmt.Sprintf("Turn %d", choice.TurnNumber)
+		label := fmt.Sprintf("第%d回", choice.TurnNumber)
 		if choice.TurnNumber == 0 {
-			label = fmt.Sprintf("Response %d (turn unknown)", choice.Sequence)
+			label = fmt.Sprintf("応答 %d（回数不明）", choice.Sequence)
 		}
 		p.Options = append(p.Options, label+"  "+choice.Preview)
 	}
 	if len(choices) == 0 {
-		p.Hint = "no public agent responses to export"
+		p.Hint = "書き出せる応答はありません。"
 	}
 	return p
 }
@@ -63,10 +77,18 @@ func providerPicker(providers []modelcatalog.Provider, current *sessionstore.Run
 	}
 	for i, b := range providers {
 		state := b.Availability
-		if provider.IsCompatible(b.ID) && state == "available" {
-			state = "設定済み"
+		switch state {
+		case "available":
+			state = ""
+		case "auth required", "auth_required":
+			state = "要ログイン"
+		case "unavailable":
+			state = "利用不可"
 		}
-		label := SafeText(b.Name) + " · " + SafeText(state)
+		label := SafeText(b.Name)
+		if state != "" {
+			label += " · " + SafeText(state)
+		}
 		hint := ""
 		if b.Reason != "" {
 			hint = b.Reason.ProviderHint(b.ID)
@@ -77,6 +99,7 @@ func providerPicker(providers []modelcatalog.Provider, current *sessionstore.Run
 		p.Options = append(p.Options, label)
 		if current != nil && b.ID == current.Provider {
 			p.Selection = i
+			p.applied = i + 1
 		}
 	}
 	return p
@@ -105,12 +128,10 @@ func modelPicker(c modelcatalog.Catalog, current *sessionstore.RuntimeSelection,
 	p := &Picker{Kind: "model", Title: "Model", Catalog: c.Clone()}
 	p.ToolBridge = len(tools) > 0 && tools[0]
 	if !c.Available {
-		p.Hint = "catalog unavailable; current selection only"
+		p.Hint = "一覧を取得できないため、現在のモデルのみ表示しています。"
 		if reason := modelcatalog.CodexProblemHint(c.ProblemCode); reason != "" {
-			p.Hint = "catalog unavailable · " + reason + "; current selection only"
+			p.Hint += " " + reason
 		}
-	} else if strings.HasPrefix(c.Source, "Codex CLI model/list") {
-		p.Hint = "Codex CLI catalog · model access unverified"
 	}
 	if current != nil {
 		p.Provider = current.Provider
@@ -124,10 +145,10 @@ func modelPicker(c modelcatalog.Catalog, current *sessionstore.RuntimeSelection,
 			}
 		}
 		if !found && c.Authoritative {
-			p.Hint = "Claude Code · discovered catalog; current model unavailable"
+			p.Hint = "現在のモデルは利用できません。"
 		} else if !found {
 			if c.Available {
-				p.Hint = "catalog unavailable for current model; current effort only"
+				p.Hint = "現在のモデルは、現在の Effort だけを選べます。"
 			}
 			p.Catalog.Models = append(p.Catalog.Models, modelcatalog.Model{ID: current.Model, Name: current.Name, Efforts: []llm.ReasoningEffort{current.Effort.Normalize()}, DefaultEffort: current.Effort.Normalize()})
 		}
@@ -138,66 +159,65 @@ func modelPicker(c modelcatalog.Catalog, current *sessionstore.RuntimeSelection,
 		p.Options = append(p.Options, SafeText(m.Name))
 		if current != nil && (m.ID == current.Model || !selected && m.Matches(current.Model)) {
 			p.Selection = i
+			p.applied = i + 1
 			selected = true
 		}
 	}
 	if len(p.Options) == 0 {
-		p.Hint = "catalog unavailable; no observed current selection"
+		p.Hint = "モデル一覧を取得できません。/model refresh で再検出してください。"
 		if reason := modelcatalog.CodexProblemHint(c.ProblemCode); reason != "" {
-			p.Hint = "catalog unavailable · " + reason + "; no observed current selection"
+			p.Hint = "モデル一覧を取得できません。" + reason
 		}
 		if c.Authoritative {
-			p.Hint = "Claude Code · discovered catalog; no selectable models"
+			p.Hint = "選択できるモデルがありません。"
 		}
 	}
 	return p
 }
 
 func claudeModelHint(c modelcatalog.Catalog, tools bool) string {
-	hint := "Claude Code · text-only; explicit configured catalog"
-	if c.Problem != "" && c.Available {
-		hint = "Claude Code · text-only; discovery unavailable; explicit configured catalog"
-	}
-	if c.Authoritative {
-		hint = "Claude Code · text-only; discovered catalog"
-	}
 	if !c.Available {
-		hint = "Claude Code · text-only; catalog unavailable; current selection only"
+		return "一覧を取得できないため、現在のモデルのみ表示しています。"
 	}
-	if tools {
-		hint = strings.Replace(hint, "text-only", "Unreal tool bridge", 1)
+	if !tools {
+		return "Claude Code · テキストのみ"
 	}
-	return hint
+	return ""
 }
 
 func (p *Picker) capability(c modelcatalog.Capabilities) {
-	if p.Provider == "claude-code" && c.ToolBridge != "" {
-		if p.Hint == "" {
-			p.Hint = claudeModelHint(p.Catalog, c.Tools)
+	if p.Provider != "claude-code" {
+		return
+	}
+	if c.ToolBridge == "blocked_by_policy" {
+		if p.Hint == "Claude Code · テキストのみ" {
+			p.Hint = ""
 		}
-		p.Hint += "; Tool Bridge: " + SafeText(c.ToolBridge)
+		p.Hint = strings.TrimSpace(p.Hint + " 管理ポリシーによりツールは使用できません。")
+	} else if p.Hint == "" {
+		p.Hint = claudeModelHint(p.Catalog, c.Tools)
 	}
 }
 func (p *Picker) effort(current *sessionstore.RuntimeSelection) *Picker {
 	m := p.Catalog.Models[p.Selection]
 	m.Efforts = slices.DeleteFunc(slices.Clone(m.Efforts), func(e llm.ReasoningEffort) bool { return e == llm.ReasoningEffortUltra })
 	m.DefaultEffort = m.RequestEffort(m.DefaultEffort)
-	n := &Picker{Kind: "effort", Title: SafeText(m.Name) + " · Reasoning effort", Model: m, Catalog: p.Catalog, Revision: p.Revision, Hint: p.Hint, Provider: p.Provider, Providers: p.Providers, ToolBridge: p.ToolBridge}
+	n := &Picker{Kind: "effort", Title: "Effort", Model: m, Catalog: p.Catalog, Revision: p.Revision, Hint: p.Hint, Provider: p.Provider, Providers: p.Providers, ToolBridge: p.ToolBridge}
 	if m.SupportsEffort != nil && !*m.SupportsEffort {
-		n.Options = []string{"No effort parameter (not supported by this model)"}
+		n.Options = []string{"Effort 非対応"}
 		return n
 	}
 	if m.EffortUnknown {
-		n.Options = []string{"No effort parameter (capability unverified)"}
+		n.Options = []string{"Effort 未確認"}
 		return n
 	}
 	if m.UnsupportedEfforts {
-		n.Hint = "catalog efforts unsupported by this harness are omitted"
+		n.Hint = "使用できる Effort のみ表示しています。"
 	}
 	for i, e := range m.Efforts {
 		label := string(e)
 		if label == "" {
-			label = "No effort parameter"
+			label = "指定なし"
 		}
 		n.Options = append(n.Options, label)
 		if e == m.DefaultEffort {
@@ -208,11 +228,12 @@ func (p *Picker) effort(current *sessionstore.RuntimeSelection) *Picker {
 		for i, e := range m.Efforts {
 			if e == current.Effort.Normalize() {
 				n.Selection = i
+				n.applied = i + 1
 			}
 		}
 	}
 	if len(n.Options) == 0 {
-		n.Hint = "catalog has no effort levels supported by this harness"
+		n.Hint = "使用できる Effort はありません。"
 	}
 	return n
 }
@@ -229,12 +250,15 @@ func (p *Picker) selectedEffort() llm.ReasoningEffort {
 
 func (p *Picker) fast(model modelcatalog.Model, effort llm.ReasoningEffort, current *sessionstore.RuntimeSelection) *Picker {
 	n := &Picker{
-		Kind: "fast", Title: SafeText(model.Name) + " · Fast mode",
-		Options: []string{"Off (Standard)", "On (higher usage)"},
+		Kind: "fast", Title: "Fast",
+		Options: []string{"Off", "On（利用量が増えます）"},
 		Model:   model, Effort: effort, Provider: p.Provider, Revision: p.Revision, back: p,
 	}
-	if current != nil && current.Provider == p.Provider && model.Matches(current.Model) && current.Fast {
-		n.Selection = 1
+	if current != nil && current.Provider == p.Provider && model.Matches(current.Model) {
+		if current.Fast {
+			n.Selection = 1
+		}
+		n.applied = n.Selection + 1
 	}
 	return n
 }
@@ -246,7 +270,7 @@ func pickerRows(p *Picker, u UIState, l layout, budget int) ([]line, int) {
 	if p == nil || budget <= 0 {
 		return nil, 0
 	}
-	rows := []line{l.gutter("", "", textLine(pickerTitle(p, u.Theme), strong).clip(l.text))}
+	rows := []line{panelHeading(p, u.Theme, l.width, true)}
 	options, offset := pickerOptions(p, u, l, budget-1)
 	return append(rows, options...), offset
 }
@@ -295,15 +319,21 @@ func pickerOptions(p *Picker, u UIState, l layout, budget int) ([]line, int) {
 	limit := max(0, budget-len(rows))
 	start, end := menuWindow(len(p.Options), p.Selection, p.Offset, limit)
 	if start > 0 && limit > 1 {
-		rows = append(rows, l.gutter("", "", textLine(u.Theme.symbol("↑", "^")+" more", meta)))
+		rows = append(rows, l.gutter("", "", textLine(u.Theme.symbol("↑", "^")+" 続き", meta)))
 	}
 	for i := start; i < end; i++ {
-		mark, st := "", normal
-		if i == p.Selection {
-			mark = u.Theme.symbol("›", "*")
-			st = selectionStyle
-		}
 		label := p.Options[i]
+		if p.applied == i+1 {
+			suffix := " … 使用中"
+			if u.Theme.ASCII {
+				suffix = " ... 使用中"
+			}
+			label = tail(label, max(0, l.width-5-textLine(suffix, normal).width()), u.Theme) + suffix
+		}
+		if (p.Kind == "login" || p.Kind == "display") && strings.Contains(label, "▏") {
+			rows = append(rows, l.gutter("", "", pickerText(p, label, normal, l.text)))
+			continue
+		}
 		if p.Kind == "copy" {
 			check := "[ ] "
 			if p.Checked[i] {
@@ -311,12 +341,15 @@ func pickerOptions(p *Picker, u UIState, l layout, budget int) ([]line, int) {
 			}
 			label = check + label
 		}
-		rows = append(rows, l.gutter("", mark, pickerText(p, label, st, l.text)))
+		rows = append(rows, panelChoice(u.Theme, l.width, i == p.Selection, label, false))
 	}
 	if (end < len(p.Options) || p.CopyOlder) && len(rows) < budget {
-		rows = append(rows, l.gutter("", "", textLine(u.Theme.symbol("↓", "v")+" more", meta)))
+		rows = append(rows, l.gutter("", "", textLine(u.Theme.symbol("↓", "v")+" 続き", meta)))
 	}
 	for _, note := range p.Footer {
+		if p.Kind == "permission-once" && l.width >= textLine(pickerTitle(p, u.Theme)+"Esc 閉じる   Enter 確定", normal).width()+7 {
+			note = strings.TrimPrefix(note, "Esc 閉じる　")
+		}
 		for _, wrapped := range wrapLine(textLine(note, meta), l.text, true, 0) {
 			if len(rows) < budget {
 				rows = append(rows, l.gutter("", "", wrapped))

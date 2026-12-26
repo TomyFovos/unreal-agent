@@ -33,6 +33,7 @@ type displayConfig struct {
 	GapColumns      *int              // nil = unset (default share); a pointer so 0 is a real setting
 	Auto            string            // "" = gap; otherwise "chat", "gap" or "work"
 	RouteMarks      map[string]string // provider ID -> mark shown before the card model name
+	HideWorkHistory bool              `json:",omitzero"` // only the chat background rows, not the work pane
 }
 
 const maxDisplayNameRunes = 32
@@ -80,7 +81,7 @@ func (c displayConfig) autoPart() string {
 // of the new fields carries a setting, Version 2 once any does (a non-empty
 // RouteMarks counts, like the Split fields did).
 func displayVersion(c displayConfig) int {
-	if c.ChatColumns == 0 && c.GapColumns == nil && (c.Auto == "" || c.Auto == "gap") && len(c.RouteMarks) == 0 {
+	if c.ChatColumns == 0 && c.GapColumns == nil && (c.Auto == "" || c.Auto == "gap") && len(c.RouteMarks) == 0 && !c.HideWorkHistory {
 		return 1
 	}
 	return 2
@@ -113,6 +114,9 @@ func clampSplitPart(kind string, v int) int {
 func defaultSplitWidths(screen int) (chat, gap, work int) {
 	screen = max(0, screen)
 	work = max(minWorkPaneColumns, screen*3/10)
+	if screen >= 119 {
+		work = max(49, work)
+	}
 	gap = screen / 10
 	chat = screen - splitSeparatorColumns - gap - work
 	if chat < minChatColumns {
@@ -265,7 +269,7 @@ func (c displayConfig) valid() bool {
 	default:
 		return false
 	}
-	hasNew := c.ChatColumns != 0 || c.GapColumns != nil || (c.Auto != "" && c.Auto != "gap") || len(c.RouteMarks) > 0
+	hasNew := c.ChatColumns != 0 || c.GapColumns != nil || (c.Auto != "" && c.Auto != "gap") || len(c.RouteMarks) > 0 || c.HideWorkHistory
 	switch c.Version {
 	case 1:
 		// The historical shape: none of the new fields may carry a setting.
@@ -319,7 +323,7 @@ func loadDisplay(path string) displayState {
 
 // name is the configured short name for a model ID, or "" when none is set.
 func (d displayState) name(model string) string {
-	return d.config.ModelNames[model]
+	return modelAlias(d.config.ModelNames, model)
 }
 
 // routeMark is the configured mark for a provider ID, or "" when none is set.
@@ -458,9 +462,13 @@ func (d *displayState) setModelName(path, model, name string) (string, error) {
 	if next.ModelNames == nil {
 		next.ModelNames = map[string]string{}
 	}
-	if name == "" {
-		delete(next.ModelNames, model)
-	} else {
+	model = modelDisplayID(model)
+	for key := range next.ModelNames {
+		if modelDisplayID(key) == model {
+			delete(next.ModelNames, key)
+		}
+	}
+	if name != "" {
 		next.ModelNames[model] = name
 	}
 	next.Version = splitVersion(next)

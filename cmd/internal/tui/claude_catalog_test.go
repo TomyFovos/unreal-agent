@@ -23,7 +23,7 @@ func TestClaudeDiscoveredPickerAliasRestrictionsEffortsAndResponsiveScroll(t *te
 	catalog.Models[0].ResolvedModel = "wire-a"
 	catalog.Models[0].Efforts = []llm.ReasoningEffort{"low", "medium"}
 	p := modelPicker(catalog, current)
-	if len(p.Options) != 12 || p.Selection != 0 || !strings.Contains(p.Hint, "discovered catalog") || p.effort(current).Selection != 1 {
+	if len(p.Options) != 12 || p.Selection != 0 || p.Hint != "Claude Code · テキストのみ" || p.effort(current).Selection != 1 {
 		t.Fatal("wire ID did not match current alias or source metadata")
 	}
 	for range 11 {
@@ -58,7 +58,7 @@ func TestClaudeDiscoveredPickerAliasRestrictionsEffortsAndResponsiveScroll(t *te
 	falseValue := false
 	p = modelPicker(modelcatalog.Catalog{Available: true, Authoritative: true, Models: []modelcatalog.Model{{ID: "no-effort", Name: "No effort", SupportsEffort: &falseValue}}}, current)
 	effort := p.effort(current)
-	if len(effort.Options) != 1 || effort.selectedEffort() != "" || !strings.Contains(effort.Options[0], "No effort parameter") {
+	if len(effort.Options) != 1 || effort.selectedEffort() != "" || !strings.Contains(effort.Options[0], "Effort 非対応") {
 		t.Fatal("unsupported effort was invented")
 	}
 	if current.Model != "wire-a" || current.Effort != "medium" {
@@ -105,7 +105,7 @@ func TestClaudeModelRefreshAndNoEffortConfirmationRemainLocalUntilCommit(t *test
 	waitFor(t, func() bool { return strings.Contains(out.text(), "No effort model") })
 	keys <- Key{Name: "enter"}
 	// An explicitly unsupported effort parameter is omitted on the model choice.
-	if strings.Contains(out.text(), "No effort parameter") {
+	if strings.Contains(out.text(), "Effort 非対応") {
 		t.Fatal("forced a meaningless confirmation")
 	}
 	select {

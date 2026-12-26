@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/unreallabsai/unreal-agent/harness/inbox"
 	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/opencodego"
@@ -28,6 +29,7 @@ type Session struct {
 	Latest      llm.SubscriptionObservations
 	turns       map[session.TurnID]session.TurnID
 	seenStreams map[string]struct{}
+	seenReplies map[inbox.ID]struct{}
 }
 
 func (s *Session) Turn(t session.Turn) {
@@ -135,6 +137,28 @@ func (s *Session) Response(at time.Time, record sessionstore.ModelResponse) (ses
 		provider = opencodego.ProviderID
 	}
 	provider, model := s.identity(provider, r.Model)
+	return s.invocation(record.TurnID), measuredSample(at, provider, model, u, tokens), true
+}
+
+// Reply is a separate completed inference. It cannot settle an outstanding
+// Claude stream or change the working model's subscription observations.
+// An earlier reply without a recorded connection stays unattributed.
+func (s *Session) Reply(at time.Time, r *sessionstore.Reply) (Sample, bool) {
+	if r == nil || r.Usage == nil || r.InputID == "" {
+		return Sample{}, false
+	}
+	if _, duplicate := s.seenReplies[r.InputID]; duplicate {
+		return Sample{}, false
+	}
+	if s.seenReplies == nil {
+		s.seenReplies = make(map[inbox.ID]struct{})
+	}
+	s.seenReplies[r.InputID] = struct{}{}
+	u := *r.Usage
+	return measuredSample(at, u.Provider, r.Model, u, llm.ReportedTokens(u)), true
+}
+
+func measuredSample(at time.Time, provider, model string, u llm.Usage, tokens llm.TokenCounts) Sample {
 	call := Sample{At: at, Provider: provider, Model: model, Calls: 1, Charge: u.Charge}
 	known := func(value int64, field llm.UsageField) *int64 {
 		if value < 0 || slices.Contains(u.Unknown, field) {
@@ -154,5 +178,5 @@ func (s *Session) Response(at time.Time, record sessionstore.ModelResponse) (ses
 	}
 	call.Output = known(u.OutputTokens, llm.UsageOutput)
 	call.Reasoning = known(u.ReasoningTokens, llm.UsageReasoning)
-	return s.invocation(record.TurnID), call, true
+	return call
 }

@@ -16,6 +16,13 @@ import (
 // Dashboard carries presentation inputs derived from the same canonical
 // prefix as Report. Child titles come from task briefs and stay out of export.
 type Dashboard struct {
+	Team                        []TeamPeriod   `json:",omitempty"`
+	Actors                      []ActorInfo    `json:",omitempty"`
+	Contexts                    []ActorContext `json:",omitempty"`
+	TurnInfo                    []TurnInfo     `json:",omitempty"`
+	ChildSpans                  []TimeSpan     `json:",omitempty"`
+	Slots                       []Slot         `json:",omitempty"`
+	Questions                   int            `json:",omitzero"`
 	Usage                       []UsageSample
 	Children                    []ChildSignal
 	Tools                       []ToolSample
@@ -44,7 +51,17 @@ type ChildSignal struct {
 	Start, End, LastActivity time.Time
 }
 
+type Slot struct {
+	Unknown       bool
+	ParentPending bool
+	Parent, Role  string
+	ModelKey
+	Active, Queued, Max, PerParent int
+}
 type ToolSample struct {
+	Session      session.ID            `json:",omitzero"`
+	Target       string                `json:",omitzero"`
+	Sequence     sessionstore.Sequence `json:",omitzero"`
 	Name, Result string
 	Start, End   time.Time
 	ChildWait    bool
@@ -64,6 +81,7 @@ type BoundarySignal struct {
 }
 
 type ContextSignal struct {
+	First, Steady            CacheTotals
 	Requests                 []Sample
 	Boundaries               []BoundarySignal
 	Threshold, L1, L2        Metric
@@ -77,7 +95,7 @@ func (a *Accumulator) dashboard(r *Report, tree *Tree, rows []viewer.Row) *Dashb
 	if tree != nil && len(tree.nodes) > 0 && tree.nodes[0].acc == a {
 		root = tree.nodes[0]
 	}
-	d := &Dashboard{}
+	d := &Dashboard{TurnInfo: a.turnMeasurements()}
 	var rootTools []ToolSample
 	if root != nil {
 		d.Context, rootTools = root.contextSignal(a.pruning.Epochs), root.toolSamples()
@@ -88,6 +106,7 @@ func (a *Accumulator) dashboard(r *Report, tree *Tree, rows []viewer.Row) *Dashb
 	d.Wall = a.wallSignal(rootTools)
 	if tree == nil {
 		role := a.sessionRole()
+		d.Actors = append(d.Actors, actorDetails(a.metrics, role, a, nil))
 		var calls modelCallUsage
 		calls.add(a, !r.Partial)
 		r.RoleUsage = []RoleUsage{calls.report(role)}
@@ -135,6 +154,7 @@ func (a *Accumulator) dashboard(r *Report, tree *Tree, rows []viewer.Row) *Dashb
 	}
 	for i, n := range tree.nodes {
 		s := r.Tree.Sessions[i]
+		d.Actors = append(d.Actors, actorDetails(n.metrics(), s.Layer, n.acc, n.frozen))
 		if i == 0 {
 			usage := a.usageSamples
 			if root != nil {
@@ -145,6 +165,8 @@ func (a *Accumulator) dashboard(r *Report, tree *Tree, rows []viewer.Row) *Dashb
 		}
 		d.add(n.failures(), n.providerSuccesses(), n.usageSamples(s.Layer), n.toolSamples())
 		context := n.contextSignal(0)
+		d.Contexts = append(d.Contexts, ActorContext{ID: s.ID, Signal: context})
+		d.addProcessing(n.metrics(), n.toolSamples())
 		d.BoundaryWrites.merge(context.FirstWrites)
 		d.OtherWrites.merge(context.OtherWrites)
 		row := live[s.ID]
@@ -381,6 +403,7 @@ func (a *Accumulator) toolSamples() []ToolSample {
 		if sample.Name == "" {
 			sample.Name = call.name
 		}
+		sample.Target, sample.Sequence = call.target, call.sequence
 		sample.Result = terminalCall(call, a.operationStatus)
 		sample.ChildWait = call.childWait
 		if !sample.ChildWait {
@@ -398,6 +421,7 @@ func (a *Accumulator) toolSamples() []ToolSample {
 		out = append(out, sample)
 	}
 	for i := range out {
+		out[i].Session = a.id
 		if out[i].Result == "" && !out[i].End.IsZero() {
 			out[i].Result = "unknown"
 		}
@@ -455,9 +479,11 @@ func (m *contextReplay) dashboard(prunes int) ContextSignal {
 			if c := cache[r.window]; u.Write == nil && c.WriteKnown {
 				u.Write = &c.Write
 			}
+			s.First.observe(u.Input, u.Read)
 			first.add(u.Input, u.Read)
 			s.FirstWrites.addTokens(u.Write)
 		} else {
+			s.Steady.observe(u.Input, u.Read)
 			steady.add(u.Input, u.Read)
 			s.OtherWrites.addTokens(u.Write)
 		}

@@ -9,6 +9,8 @@ import (
 
 func Encode(r Report, format string) ([]byte, error) {
 	switch strings.ToLower(format) {
+	case "bundle":
+		return encodeBundle(r)
 	case "csv", "research json":
 		return encodeComparison(r, strings.EqualFold(format, "csv"))
 	case "json":
@@ -29,7 +31,7 @@ func Encode(r Report, format string) ([]byte, error) {
 		}
 		return []byte(b.String()), nil
 	default:
-		return nil, errors.New("export format must be JSON, Markdown, Research JSON or CSV")
+		return nil, errors.New("export format must be JSON, Markdown, Research JSON, CSV or Bundle")
 	}
 }
 

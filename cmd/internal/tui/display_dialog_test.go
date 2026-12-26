@@ -83,7 +83,7 @@ func TestDisplayDialogLabels(t *testing.T) {
 	}
 }
 
-func TestDisplayDialogProviderOnDemand(t *testing.T) {
+func TestDisplayDialogFetchesAllOnNamesPage(t *testing.T) {
 	fetched := make(chan string, 1)
 	r := startDisplay(t, Config{
 		ProviderCatalogs: func(context.Context) ([]modelcatalog.Provider, error) {
@@ -102,15 +102,14 @@ func TestDisplayDialogProviderOnDemand(t *testing.T) {
 	}, Snapshot{})
 	r.press("enter")
 	r.accept(<-r.read)
-	if len(fetched) != 0 || len(r.picker.Options) != 2 || !strings.Contains(r.picker.Options[1], "Example") {
+	if len(r.picker.Options) != 1 || !strings.Contains(r.picker.Options[0], "local-model") {
 		t.Fatal(r.picker)
 	}
-	r.press("down", "enter")
 	r.accept(<-r.read)
-	if r.picker.Selection != 0 || len(fetched) != 1 || <-fetched != "api" || !strings.Contains(r.picker.Options[0], "api-model") {
+	if r.picker.Selection != 1 || !strings.Contains(r.picker.Options[1], "local-model") || len(fetched) != 1 || <-fetched != "api" || !strings.Contains(r.picker.Options[0], "api-model") {
 		t.Fatal(r.picker)
 	}
-	r.press("enter")
+	r.press("up", "enter")
 	r.paste("開発")
 	r.press("enter")
 	if r.state.name("api-model") != "開発" || !strings.Contains(r.message, "今回だけ") {
@@ -123,7 +122,7 @@ func TestDisplayDialogLayout(t *testing.T) {
 	r := startDisplay(t, Config{DisplayFile: path}, Snapshot{})
 	r.state.config.ModelNames = map[string]string{"one": "KEEP"}
 	r.press("down", "down", "enter", "down", "down", "right")
-	if r.input.Text() != "49" || r.state.config.WorkPaneColumns != 0 {
+	if r.input.Text() != "50" || r.state.config.WorkPaneColumns != 0 {
 		t.Fatal(r.input.Text(), r.state.config)
 	}
 	r.press("escape")
@@ -143,7 +142,7 @@ func TestDisplayDialogLayout(t *testing.T) {
 		t.Fatal(loadDisplay(path))
 	}
 	r.press("up", "right", "enter")
-	if d := loadDisplay(path).config; d.autoPart() != "chat" || d.GapColumns == nil || *d.GapColumns != 9 {
+	if d := loadDisplay(path).config; d.autoPart() != "chat" || d.GapColumns == nil || *d.GapColumns != 10 {
 		t.Fatal(d)
 	}
 	r.press("down", "enter", "down", "enter")

@@ -55,6 +55,9 @@ func WithSubagentTools(base ToolFactory, configuration subagent.Config, disabled
 			return fail(err)
 		}
 		subtool.BindRuntime(extensions, ctx, owner, configuration.ResolveRuntime, configuration.Purposes)
+		if configuration.DescribeProviders != nil {
+			subtool.BindProviderDiscovery(extensions)
+		}
 		for i := range extensions {
 			name := extensions[i].Definition.Tool.Name
 			if slices.Contains(disabled, name) || (name == "SubagentStart" && len(configuration.Templates) == 0) {
@@ -135,7 +138,7 @@ func NewChildFactory(base RuntimeConfig, configure func(subagent.ChildConfig, *R
 		}
 		var tools ToolFactory
 		if !c.TextOnly {
-			execution := subagent.Config{Child: &c, SendParent: link.Send, TreeRoot: link.TreeRoot, MaxActiveChildren: link.MaxActiveChildren, ResolveRuntime: runtime.ResolveChildRuntime, Purposes: runtime.ChildPurposes, ValidateTemplate: runtime.ValidateChildTemplate}
+			execution := subagent.Config{Child: &c, SendParent: link.Send, TreeRoot: link.TreeRoot, MaxActiveChildren: link.MaxActiveChildren, ResolveRuntime: runtime.ResolveChildRuntime, Purposes: runtime.ChildPurposes, DescribeProviders: runtime.DescribeChildProviders, ValidateTemplate: runtime.ValidateChildTemplate}
 			if len(c.Subagents) > 0 {
 				// A lead starts its workers with this same child process command.
 				binary, err := os.Executable()

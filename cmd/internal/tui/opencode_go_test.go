@@ -12,7 +12,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/internal/buildfeatures"
 )
 
-// /login explains how to save the OpenCode Go key in another shell; the TUI
+// /login help explains how to save the OpenCode Go key in another shell; the TUI
 // itself never asks for it (TestLoginShowsSubscriptionInstructionsWithoutRequestingKeys).
 func TestLoginShowsOpenCodeGoKeyCommand(t *testing.T) {
 	command := "pbpaste | /opt/unreal/unreal-agent-auth login --store ~/.local/state/unreal-agent/credentials --provider opencode-go --id primary --key-stdin"
@@ -23,7 +23,7 @@ func TestLoginShowsOpenCodeGoKeyCommand(t *testing.T) {
 			done <- Run(t.Context(), Config{Client: f, ID: "s", Keys: keys, Output: out, Theme: &Theme{Plain: true}, Size: func() (int, int) { return 260, 40 }, OpenCodeGoKeyCommand: given})
 		}()
 		waitFor(t, func() bool { return strings.Contains(out.text(), "入力待ち") })
-		keys <- Key{Text: "/login"}
+		keys <- Key{Text: "/login help"}
 		keys <- Key{Name: "enter"}
 		marker := "Extra Usage"
 		if !buildfeatures.OpenCodeGoEnabled {

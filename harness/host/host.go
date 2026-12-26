@@ -185,7 +185,8 @@ type submissionEntry struct {
 }
 
 type Event struct {
-	Progress   *Progress `json:",omitzero"`
+	Progress   *Progress   `json:",omitzero"`
+	ReplyDraft *ReplyDraft `json:",omitzero"`
 	Generation string
 	Revision   uint64
 	Kind       string
@@ -194,19 +195,22 @@ type Event struct {
 	Records    []record.Reference   `json:",omitzero"`
 }
 type View struct {
-	HistoryReceipts []HistoryReceipt `json:",omitzero"`
-	HistoryState    *HistoryState    `json:",omitzero"`
-	Permissions     permission.ModeSnapshot
-	Context         *contextengine.Diagnostics `json:",omitzero"`
-	Progress        *Progress                  `json:",omitzero"`
-	ModelPhase      ModelPhase                 `json:",omitzero"` // scoped child observation
-	Session         sessionstore.Snapshot
-	Generation      string
-	Revision        uint64
-	History         HistoryPage
-	Operations      []operation.Operation
-	Running         bool
-	Failure         string `json:",omitzero"`
+	QuestionsSupported bool             `json:",omitzero"`
+	Questions          []Question       `json:",omitzero"`
+	HistoryReceipts    []HistoryReceipt `json:",omitzero"`
+	HistoryState       *HistoryState    `json:",omitzero"`
+	Permissions        permission.ModeSnapshot
+	Context            *contextengine.Diagnostics `json:",omitzero"`
+	Progress           *Progress                  `json:",omitzero"`
+	ReplyDraft         *ReplyDraft                `json:",omitzero"`
+	ModelPhase         ModelPhase                 `json:",omitzero"` // scoped child observation
+	Session            sessionstore.Snapshot
+	Generation         string
+	Revision           uint64
+	History            HistoryPage
+	Operations         []operation.Operation
+	Running            bool
+	Failure            string `json:",omitzero"`
 
 	// ProjectInstructions identifies the bound snapshot without its content.
 	ProjectInstructions *projectinstructions.Metadata `json:",omitzero"`
@@ -265,6 +269,7 @@ type Session struct {
 	previousRecordTail   previousTail
 	stopInputs           map[inbox.ID]inbox.ControlMessage
 	childReviews         map[inbox.ID]sessionstore.Sequence
+	questions            []Question
 	historyState         HistoryState
 	historyBackground    []bool
 	historyCopy          historyCopyIndex
@@ -295,6 +300,7 @@ type Session struct {
 	nextSubscriber       uint64
 	eventObservers       int
 	progress             *Progress
+	replyDraft           *ReplyDraft
 	usageWait            *Progress
 	resumeUsageWait      chan struct{}
 	modelProgress        ModelProgress
@@ -652,6 +658,9 @@ func (h *Host) Open(ctx context.Context, o Options) (result *Session, err error)
 		BeforeGeneration:   s.runtime.BeforeGeneration,
 		Sessions:           &serializedStore{s}, ContextBuilder: s.runtime.Builder, LLM: s.runtime.LLM, Tools: s.runtime.Tools,
 		Finished: func() bool { f := s.Finish(); return f != nil && f.Rework >= requestedRework }, Operations: s.runtime.Operations, ToolHeartbeatInterval: o.Heartbeat, ReplyPath: o.ReplyPath || s.runtime.ReplyPath, RestoredStop: pending, InitialInputs: initial}
+	if s.CanContinuePendingApproval() {
+		dependencies.ApprovalGrace = 15 * time.Second
+	}
 	s.replyPath = o.ReplyPath || s.runtime.ReplyPath
 	if o.Lifecycle == "child" && !o.TextOnlyChild {
 		dependencies.OnIdle = func(ctx context.Context, turn session.TurnID) error {
@@ -719,6 +728,7 @@ func (h *Host) Open(ctx context.Context, o Options) (result *Session, err error)
 		s.running = false
 		s.observationCache = observationCache{}
 		s.progress = nil
+		s.replyDraft = nil
 		s.usageWait = nil
 		s.err = runErr
 		s.publishMemory()
@@ -798,6 +808,9 @@ func canonical(input inbox.Input) (inbox.Input, error) {
 		if err := json.Unmarshal(input.Payload, &text); err != nil {
 			return inbox.Input{}, fmt.Errorf("external input must be a JSON string: %w", err)
 		}
+		if input.AnswerTo != "" && strings.TrimSpace(text) == "" {
+			return inbox.Input{}, fmt.Errorf("empty question answer")
+		}
 	}
 	input.Payload = input.Payload.Clone()
 	if len(input.Payload) > 0 {
@@ -807,7 +820,9 @@ func canonical(input inbox.Input) (inbox.Input, error) {
 	}
 	return input, nil
 }
-func same(a, b inbox.Input) bool { return a.Kind == b.Kind && bytes.Equal(a.Payload, b.Payload) }
+func same(a, b inbox.Input) bool {
+	return a.Kind == b.Kind && a.AnswerTo == b.AnswerTo && bytes.Equal(a.Payload, b.Payload)
+}
 func (s *Session) register(input inbox.Input) (*submission, bool, error) {
 	input, err := canonical(input)
 	if err != nil {
@@ -846,6 +861,16 @@ func (s *Session) register(input inbox.Input) (*submission, bool, error) {
 		s.mu.Unlock()
 		return nil, false, ErrStopped
 	}
+	// Reserve only after the input-ID retry check. Two terminals may both
+	// still display the same question while its first answer is in flight.
+	if input.AnswerTo != "" {
+		q := s.openQuestion(input.AnswerTo)
+		if q == nil || q.pending != "" || s.lifecycle == "child" {
+			s.mu.Unlock()
+			return nil, false, ErrConflict
+		}
+		q.pending = input.ID
+	}
 	// Multiple CLI clients can observe the same terminal receipt. Recheck
 	// under the submission lock before assigning that attempt to an input.
 	if input.Kind == inbox.InputControl {
@@ -881,6 +906,9 @@ func (s *Session) enqueue(input inbox.Input) (*submission, error) {
 			return p, nil
 		}
 		s.pendingSubmissions--
+		if q := s.openQuestion(input.AnswerTo); q != nil && q.pending == input.ID {
+			q.pending = ""
+		}
 		p.err = err
 		close(p.done)
 		s.mu.Unlock()
@@ -1041,8 +1069,8 @@ func (s *Session) view(after sessionstore.Sequence, limit int) (View, error) {
 
 // viewPage projects the actual window independently of Operation selection.
 func (s *Session) viewPage(page HistoryPage) View {
-	v := View{Context: s.contextReport, Progress: s.visibleProgress(), ProjectInstructions: s.instructions, Session: s.snapshot, Generation: s.Generation, Revision: s.revision, Running: s.running,
-		History: page}
+	v := View{Context: s.contextReport, Progress: s.visibleProgress(), ReplyDraft: s.replyDraft, ProjectInstructions: s.instructions, Session: s.snapshot, Generation: s.Generation, Revision: s.revision, Running: s.running,
+		History: page, QuestionsSupported: true, Questions: s.questions}
 	if s.permissions != nil {
 		v.Permissions = s.permissions.Snapshot()
 	}
@@ -1103,6 +1131,7 @@ func (s *Session) broadcast(event Event) {
 	progress := s.visibleProgress()
 	if event.Kind == "progress" {
 		event.Progress = progress
+		event.ReplyDraft = s.replyDraft
 	}
 	phase, until := progress.modelPhase(), progress.UsageRetryAt()
 	if phase != s.modelProgress.Phase || !until.Equal(s.modelProgress.UsageRetryAt) {
@@ -1171,6 +1200,7 @@ func (s *Session) rememberItem(item sessionstore.Item, notify bool) {
 func (s *Session) rememberOwnedItem(item sessionstore.Item, notify bool) {
 	s.cacheItem(item)
 	s.childReports.ObserveItem(item)
+	s.observeQuestions(item)
 	delta := s.indexHistoryItem(item)
 	s.childArchive.observeItem(item)
 	if s.lifecycle == "child" {
@@ -1204,6 +1234,9 @@ func (s *Session) rememberOwnedItem(item sessionstore.Item, notify bool) {
 		s.latestOwnedResponse = response.TurnID
 	}
 	if r, ok := item.Data.(sessionstore.HostRecord); ok {
+		if r.Kind == sessionstore.HostReply && r.Reply != nil && s.replyDraft != nil && s.replyDraft.InputID == string(r.Reply.InputID) {
+			s.replyDraft = nil
+		}
 		if a := r.Activity; a != nil {
 			switch a.Kind {
 			case llm.ActivityModelFailure:
@@ -1280,6 +1313,11 @@ func (s *Session) rememberOwnedItem(item sessionstore.Item, notify bool) {
 			}
 			if control.Mode == inbox.InterruptAgent || control.Mode == inbox.StopHard {
 				s.progress = nil
+			}
+			if control.Mode == inbox.StopHard {
+				// The call may already have returned while the coordinator
+				// is draining outstanding operations. Drop its preview now.
+				s.replyDraft = nil
 			}
 			if control.Mode == inbox.StopHard || control.Mode == inbox.StopWhenIdle {
 				if s.stopInputs == nil {
@@ -1427,4 +1465,10 @@ func (h *Host) savePermissionMode(mode permission.Mode) {
 	if os.WriteFile(tmp, []byte(string(mode)+"\n"), 0o600) == nil {
 		_ = os.Rename(tmp, path)
 	}
+}
+
+// CanContinuePendingApproval keeps the tool catalog and the coordinator
+// consistent. Child approvals remain decisions of their immediate parent.
+func (s *Session) CanContinuePendingApproval() bool {
+	return s.permissions != nil && s.lifecycle == "interactive"
 }

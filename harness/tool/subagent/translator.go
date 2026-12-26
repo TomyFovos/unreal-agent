@@ -21,6 +21,7 @@ import (
 type translator struct {
 	action         string
 	startOptions   runtime.StartOptions
+	providers      bool
 	bindingContext context.Context
 	session        *host.Session
 	owner          session.ID
@@ -45,10 +46,14 @@ func BindRuntime(extensions []tool.Extension, ctx context.Context, owner *host.S
 		}
 		props := extensions[i].Definition.Tool.Parameters["properties"].(map[string]any)
 		if len(sources) > 0 && sources[0] != nil {
+			if t.startOptions.Purposes == nil {
+				action := props["action"].(map[string]any)
+				action["enum"] = append(action["enum"].([]string), "purposes")
+			}
 			t.startOptions.Purposes = sources[0]
 			t.bindingContext = ctx
-			props["purpose_id"] = map[string]any{"type": "string", "description": "Configured purpose ID. Discover with action purposes and template *. For a start, template * selects its allowed role. Use purpose IDs to honor parents and concurrency limits. Review members participate together."}
-			props["action"].(map[string]any)["enum"] = []string{"start", "continue", "list", "show", "wait", "purposes"}
+			props["purpose_id"] = map[string]any{"type": "string", "description": "Discover with action purposes, template *. Set all=true to explain exclusions. Report conflicts before starting. Keep purpose_id with model overrides to enforce parent and concurrency rules. A start without it skips those rules. Template * selects the purpose's role. Review members participate together."}
+			props["planned_count"] = map[string]any{"type": "integer", "minimum": 1, "description": "For action purposes only. Check this parent's planned concurrent starts against configured limits before delegation."}
 		}
 		props["model"] = map[string]any{"type": "string", "description": "Model ID in an available provider catalog. Omit to use the role's selection."}
 		props["provider"] = map[string]any{"type": "string", "description": "Registered provider ID. Required when multiple providers offer the model."}
@@ -61,6 +66,22 @@ func BindRuntime(extensions []tool.Extension, ctx context.Context, owner *host.S
 				"additionalProperties": false,
 			}
 		}
+	}
+}
+
+// BindProviderDiscovery advertises a lookup only. The manager reads local
+// metadata on demand, after the usual SubagentStart permission check.
+func BindProviderDiscovery(extensions []tool.Extension) {
+	for i := range extensions {
+		t, ok := extensions[i].Translator.(*translator)
+		if !ok || t.action != "start" || t.providers {
+			continue
+		}
+		t.providers = true
+		props := extensions[i].Definition.Tool.Parameters["properties"].(map[string]any)
+		action := props["action"].(map[string]any)
+		action["enum"] = append(action["enum"].([]string), "providers")
+		action["description"] = "Use action providers and template * to list registered provider and model IDs without starting a child."
 	}
 }
 
@@ -119,6 +140,7 @@ func Extensions(owner session.ID, templates map[string]runtime.Template, child b
 func (t *translator) Translate(ctx tool.Context, call llm.ToolCall) tool.CallStatus {
 	var args struct {
 		PurposeID    string                  `json:"purpose_id"`
+		PlannedCount *int                    `json:"planned_count"`
 		WorkID       string                  `json:"work_id"`
 		Action       string                  `json:"action"`
 		All          bool                    `json:"all"`
@@ -161,6 +183,9 @@ func (t *translator) Translate(ctx tool.Context, call llm.ToolCall) tool.CallSta
 		}
 		return tool.ErrorStatus("Invalid subagent arguments: "+detail, 0)
 	}
+	if args.PlannedCount != nil && (t.action != "start" || args.Action != "purposes" || *args.PlannedCount < 1) {
+		return tool.ErrorStatus("planned_count must be positive and only applies to action purposes", 0)
+	}
 	p := runtime.Plan{Version: 1, Action: t.action, ParentID: t.owner, Handle: args.Handle, Text: args.Text}
 	if t.action == "parent" {
 		p.Progress = args.Progress
@@ -176,11 +201,22 @@ func (t *translator) Translate(ctx tool.Context, call llm.ToolCall) tool.CallSta
 			return tool.ErrorStatus("Only a new start takes purpose_id and work_id", 0)
 		}
 		switch args.Action {
+		case "providers":
+			if !t.providers {
+				return tool.ErrorStatus("Provider discovery unavailable", 0)
+			}
+			if args.Template != "*" {
+				return tool.ErrorStatus("Use template * to list providers", 0)
+			}
+			p = runtime.Plan{Version: 1, Action: "providers", ParentID: t.owner}
 		case "purposes":
 			if t.startOptions.Purposes == nil {
 				return tool.ErrorStatus("Purpose discovery unavailable", 0)
 			}
-			p.Action = "purposes"
+			p.Action, p.InspectAll = "purposes", args.All
+			if args.PlannedCount != nil {
+				p.PlannedCount = *args.PlannedCount
+			}
 		case "continue":
 			if args.Provider != "" || args.Model != "" || args.Effort != "" || args.Runtime != nil || args.Brief != (runtime.BriefFields{}) {
 				return tool.ErrorStatus("Continue uses the original runtime and brief", 0)
@@ -291,13 +327,15 @@ func (t *translator) TranslateResult(id string, status tool.CallStatus, ops []op
 				Message     string
 				Result      *runtime.Handle
 				Preview     string `json:",omitzero"`
+				Notice      string `json:",omitzero"`
 			}{Handle: op.ID, Status: op.Status, Message: s.TerminalResult}
 			plan, _ := runtime.DecodePlan(op)
-			if plan.Action == "purposes" && op.Status == operation.StatusCompleted && s.TerminalError == "" {
+			if (plan.Action == "purposes" || plan.Action == "providers") && op.Status == operation.StatusCompleted && s.TerminalError == "" {
 				return llm.ToolResult{CallID: id, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: s.TerminalResult}}}, nil
 			}
 			if t.action == "start" && plan.Action == "start" && plan.UsageReceipt {
 				value.Selection, value.Budget = plan.SelectionText(), plan.BudgetText()
+				value.Notice = t.startNotice(plan)
 				if handle, err := runtime.DecodeHandle(op); err == nil {
 					value.Usage, value.QueuedAhead = handle.UsageAtStart, handle.QueuedAhead
 				}
@@ -333,6 +371,13 @@ func (t *translator) TranslateResult(id string, status tool.CallStatus, ops []op
 	return llm.ToolResult{CallID: id, Output: []llm.ToolResultOutput{{Kind: llm.ToolResultText, Value: text}}}, nil
 }
 
+func (t *translator) startNotice(p runtime.Plan) string {
+	if t.startOptions.Purposes != nil && p.Action == "start" && p.Configuration != nil && p.Configuration.PurposeID == "" {
+		return runtime.UnscopedStartNotice
+	}
+	return ""
+}
+
 // AcceptedResult reports queue admission before the child has a slot. A
 // running start keeps its ordinary terminal result.
 func (t *translator) AcceptedResult(id string, op operation.Operation) (*llm.ToolResult, error) {
@@ -353,7 +398,8 @@ func (t *translator) AcceptedResult(id string, op operation.Operation) (*llm.Too
 		Ahead             int
 		Selection, Budget string
 		Usage             []string
-	}{plan.ChildHandle(op.ID), "queued", *handle.QueuedAhead, plan.SelectionText(), plan.BudgetText(), handle.UsageAtStart})
+		Notice            string `json:",omitzero"`
+	}{plan.ChildHandle(op.ID), "queued", *handle.QueuedAhead, plan.SelectionText(), plan.BudgetText(), handle.UsageAtStart, t.startNotice(plan)})
 	if err != nil {
 		return nil, err
 	}

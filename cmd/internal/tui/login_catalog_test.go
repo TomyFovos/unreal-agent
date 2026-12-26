@@ -114,11 +114,19 @@ func TestRefreshFailureKeepsCachedCandidatesAndManualRegistration(t *testing.T) 
 	if !slices.Equal(f.models.candidates, []string{"previous"}) || strings.Contains(f.picker.Hint, "private") || len(d.added) > 0 {
 		t.Fatal(f.picker)
 	}
-	f.show(loginManual)
+	if strings.Contains(strings.Join(f.picker.Options, " "), "手動で追加") {
+		t.Fatal("manual action must not appear in normal picker")
+	}
+	f = manualLogin(d)
+	f.picker.Selection = 1
+	f.choose("existing")
+	if f.stage != loginManual {
+		t.Fatal(f.stage)
+	}
 	if _, err := f.registerModels(t.Context(), d, []string{"old"}); err == nil {
 		t.Error("duplicate")
 	}
-	if action, e := f.registerModels(t.Context(), d, []string{"manual"}); action != "added" || e != nil {
+	if action, e := f.registerModels(t.Context(), d, []string{"manual"}); action != "saved" || e != nil {
 		t.Fatal(action, e)
 	}
 	if !slices.Equal(<-d.added, []string{"manual"}) || len(d.saved) > 0 {

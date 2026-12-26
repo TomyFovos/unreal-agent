@@ -148,10 +148,10 @@ func (e *purposeEditor) drawReview() {
 	case "permit":
 		p.Title = "この候補への自動切替を許可しますか？"
 		p.Instructions = []string{SafeText(e.role().Name + "　" + formatChoice(e.role().Candidates[e.column])),
-			"上位候補が利用不能のとき、この接続先に作業内容が渡り、利用枠やAPI料金が発生することがあります。"}
+			"上位候補が利用できない場合、この接続先に作業内容を送信します。利用枠の消費やAPI料金が発生する場合があります。"}
 		p.Options = []string{"戻る", "この候補に限り許可"}
 	case "pattern":
-		p.Title = "役割と構成のひな形"
+		p.Title = "役割と構成のテンプレート"
 		p.Options = []string{"戻る", "難易度別の担当と独立レビュー（小・中・大）", "検証統括 最大4人 ＋ 各統括に作業者2人まで（全体8人）"}
 		p.Hint = "既存の候補・利用枠は維持。新規の役割はモデル未指定"
 	case "reviews":
@@ -161,7 +161,7 @@ func (e *purposeEditor) drawReview() {
 		}
 		p.Options = append(p.Options, "＋ レビューを追加")
 		p.Hint = "＋ は全員参加。エージェントが用途一覧から参照できます"
-		p.Footer = []string{"Enter 担当　A 追加　N 改名　X 削除　Esc モデル構成"}
+		p.Footer = []string{"A 追加　N 名前変更　X 削除"}
 	case "review-members":
 		p.Title = "担当を選択　·　" + SafeText(e.reviewEdit.Name)
 		for _, role := range e.draft.Purposes {
@@ -174,7 +174,7 @@ func (e *purposeEditor) drawReview() {
 			p.Options = append(p.Options, SafeText(label+"　"+role.Name))
 		}
 		p.Hint = reviewLabel(e.draft, e.reviewEdit)
-		p.Footer = []string{"Space 参加・解除　Enter 確定　Esc 取消"}
+		p.Footer = []string{"Space 参加・解除"}
 	case "review-delete":
 		p.Title = "このレビュー構成を削除しますか？"
 		p.Hint = reviewLabel(e.draft, e.reviewEdit)

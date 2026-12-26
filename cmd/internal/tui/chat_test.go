@@ -179,7 +179,7 @@ func TestChatApprovalChipRequiresAwaitingAndPendingID(t *testing.T) {
 		{operation.StatusAwaiting, "approval", "[ ! Bash rm -rf tmp 承認待ち ]"},
 		{operation.StatusAwaiting, "other", "[ ▸ Bash rm -rf tmp ]"},
 		{operation.StatusReady, "approval", "[ ▸ Bash rm -rf tmp ]"},
-		{operation.StatusCanceling, "approval", "[ ▸ Bash rm -rf tmp 取消中 ]"},
+		{operation.StatusCanceling, "approval", "[ ▸ Bash rm -rf tmp 停止処理中 ]"},
 		{operation.StatusCompleted, "approval", "[ ✓ Bash rm -rf tmp ]"},
 	} {
 		// Canonical operations supersede the old receipt state, including
@@ -352,11 +352,11 @@ func TestChatBackgroundCountsMarksAndBoundaries(t *testing.T) {
 		Entry{Role: "agent", TurnID: "after-error", Calls: []Receipt{{Name: "Read"}}},
 		Entry{Role: "you", Text: "続けて"}, Entry{Role: "agent", Text: "ユーザーへの全文その7\n全文その8"})
 	got = chatText(s, u, 120)
-	if strings.Count(got, "裏の作業") != 4 {
-		t.Fatalf("human/error/user boundaries not separated:\n%s", got)
+	if strings.Count(got, "裏の作業") != 1 {
+		t.Fatalf("work split across messages to the user:\n%s", got)
 	}
 	last := -1
-	for _, want := range []string{"6ターン · ツール22回", "● 【報告】全文その1\n  全文その2", "1ターン · ツール1回", "● 【要確認】全文その3\n  全文その4", "1ターン · ツール1回", "✗ 別の画面で使用中です。その画面を閉じてから /resume してください。", "1ターン · ツール1回", "▎ 続けて", "● ユーザーへの全文その7\n  全文その8"} {
+	for _, want := range []string{"9ターン · ツール25回", "● 【報告】全文その1\n  全文その2", "● 【要確認】全文その3\n  全文その4", "✗ 別の画面で使用中です。その画面を閉じてから /resume してください。", "▎ 続けて", "● ユーザーへの全文その7\n  全文その8"} {
 		i := strings.Index(got[last+1:], want)
 		if i < 0 {
 			t.Fatalf("missing/out-of-order %q:\n%s", want, got)

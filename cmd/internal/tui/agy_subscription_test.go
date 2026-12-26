@@ -121,7 +121,7 @@ func TestUsageSheetAntigravityQuota(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			u := UIState{Now: now, Theme: Theme{Plain: true, ASCII: tc.ascii}}
 			sheet := usageSheet(s, u, makeLayout(120, 24).main, 0)
-			if !sheet.usage || sheet.Title != "/usage" {
+			if !sheet.usage || sheet.Title != u.Theme.symbol("残りの利用枠と料金", "Remaining allowances and charges") {
 				t.Fatalf("sheet = %+v, want the rebuilt /usage panel", sheet)
 			}
 			if len(sheet.Lines) == 0 || sheet.Lines[0] != tc.want {
@@ -148,7 +148,7 @@ func TestUsageSheetAntigravityQuota(t *testing.T) {
 			}
 			// A narrow panel wraps the quota without overflowing its rows.
 			narrow := usageSheet(s, u, makeLayout(44, 24).main, 0)
-			room := makeLayout(44, 24).main - 2 - len("/usage") - 1
+			room := makeLayout(44, 24).main - 2
 			if len(narrow.Lines) < 2 {
 				t.Fatalf("/usage panel did not wrap at width 44: %q", narrow.Lines)
 			}

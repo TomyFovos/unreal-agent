@@ -53,7 +53,7 @@ func TestCopyPickerCanonicalStatementsAndSafety(t *testing.T) {
 		t.Fatalf("choices=%q", labels)
 	}
 	p := copyPicker(choices)
-	if p.Options[0] != "すべて" || p.Selection != 0 {
+	if p.Options[0] != "会話の発言すべて" || p.Selection != 0 {
 		t.Fatal("all must be first")
 	}
 	p.move(1)

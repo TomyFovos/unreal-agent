@@ -16,6 +16,8 @@ Install the corresponding CLI where Unreal runs. The TUI temporarily hands the t
 
 `/login` leaves host-proxied Docker Sandbox authorization and disabled routes under their existing management. A successful CLI login does not override those settings.
 
+Over SSH or in a detected Sandbox, ChatGPT uses device authentication unless the [desktop terminal](../scripts/desktop/README.md) can temporarily forward the browser callback on loopback port 1455. GitHub Copilot uses a device code. Follow the official Claude CLI prompts for Claude.
+
 ## OpenCode Go
 
 Choose OpenCode Go, paste the subscription key in the masked field and press Enter. Repeat to rotate the key. If you enable Extra Usage with the service, usage above the allowance may be billed separately. Builds that disable Go omit this option. See [OpenCode Go](opencode-go.md).
@@ -35,6 +37,10 @@ Open the connection in `/model` and press `R` or select **モデル一覧を更�
 - Refresh fetches that service’s `/models`. Adding discovered models leaves the conversation, defaults, role priorities and approvals for automatic alternatives intact.
 - A failed refresh keeps registered models. Previously discovered choices can be reused with the same key. Refresh again after changing keys. A configured connection still needs inference access.
 - Extra model IDs are stored separately from the initial profile and key. To rename a connection or change its destination, add a new one.
+
+## Remove a compatible connection
+
+Open `/login`, select the saved connection, then **接続先を削除**. The confirmation defaults to cancel. Removal clears the local profile, dedicated key, model list and route mark. Shared display names stay. The provider will not revoke the key. Switch away from the connection and remove it from saved defaults, roles and fallback lists first. Other running hosts are not queried.
 
 ## Display
 

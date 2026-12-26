@@ -80,7 +80,7 @@ func (s *Session) ObservePages(ctx context.Context, recent int, send func(View) 
 	last := s.lastItem
 	cached := s.observationSnapshot()
 	v := clone(View{Session: s.snapshot, Generation: s.Generation, Revision: s.revision, Running: s.running,
-		ProjectInstructions: s.instructions})
+		ProjectInstructions: s.instructions, QuestionsSupported: true, Questions: s.questions})
 	if s.err != nil {
 		v.Failure = s.err.Error()
 	}

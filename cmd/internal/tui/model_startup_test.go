@@ -55,7 +55,7 @@ func TestModelOpenedBeforeInitialSyncRetainsCanonicalProviderNamespace(t *testin
 	keys <- Key{Text: "/model refresh"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "cancel waiting") || strings.Contains(out.text(), "No effort model")
+		return strings.Contains(out.text(), "待機を中止") || strings.Contains(out.text(), "No effort model")
 	})
 	select {
 	case <-refreshed:
@@ -66,7 +66,7 @@ func TestModelOpenedBeforeInitialSyncRetainsCanonicalProviderNamespace(t *testin
 	waitFor(t, func() bool { return strings.Contains(out.text(), "No effort model") })
 	keys <- Key{Name: "enter"}
 	// An explicitly unsupported effort parameter is omitted on the model choice.
-	if strings.Contains(out.text(), "No effort parameter") {
+	if strings.Contains(out.text(), "Effort 非対応") {
 		t.Fatal("forced a meaningless confirmation")
 	}
 	waitFor(t, func() bool { return len(selected) == 1 })

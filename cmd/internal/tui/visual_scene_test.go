@@ -144,13 +144,13 @@ func TestVisualWorkPaneFrames(t *testing.T) {
 		t.Fatalf("scene failed=%d stalled=%d grandchildren=%d", failed, stalled, grandchildren)
 	}
 	chat := chatText(s, u, visualSceneMaxWidth)
-	for _, want := range []string{"┄ 裏の作業  1ターン · ツール8回", "▸ [A] T1", "┄ 裏の作業  1ターン · ツール2回 · 報告 [A]", "作業を継続します。", "┄ 裏の作業  1ターン · ツール1回 · 報告 [C]", "結果を整理しています。", "【要確認】", "ほかの作業は継続しています。"} {
+	for _, want := range []string{"┄ 裏の作業  2ターン · ツール11回 · 報告 [A][C]", "▸ [A] T1", "作業を継続します。", "結果を整理しています。", "【要確認】", "ほかの作業は継続しています。"} {
 		if !strings.Contains(chat, want) {
 			t.Fatalf("chat scene missing %q:\n%s", want, chat)
 		}
 	}
-	if len(s.Permissions.Pending) != 1 || strings.Count(chat, "【要確認】") != 1 || strings.Count(chat, "裏の作業") != 3 || strings.Contains(chat, "Bash") || strings.Contains(chat, "裏の詳細は表示しない") {
-		t.Fatal("scene must contain one approval, one attention report, the folded main-agent tools, two background groups and the main agent's text")
+	if len(s.Permissions.Pending) != 1 || strings.Count(chat, "【要確認】") != 1 || strings.Count(chat, "裏の作業") != 1 || strings.Contains(chat, "Bash") || strings.Contains(chat, "裏の詳細は表示しない") {
+		t.Fatal("scene must contain one approval, one attention report, a single summary of tools and both senders and the main agent's text")
 	}
 	for _, size := range [][2]int{{visualSceneMaxWidth, 50}, {160, 40}, {120, 30}, {80, 24}, {45, 20}} {
 		f := RenderFrame(s, u, size[0], size[1])
@@ -158,10 +158,10 @@ func TestVisualWorkPaneFrames(t *testing.T) {
 		header := sgrRE.ReplaceAllString(f.Lines[0], "")
 		band := sgrRE.ReplaceAllString(f.Lines[size[1]-4], "")
 		gauge := sgrRE.ReplaceAllString(f.Lines[size[1]-1], "")
-		if !strings.Contains(header, "裏で作業中 子8") || !strings.Contains(band, "承認待ち 1件") || !strings.Contains(band, "+1") || size[0] >= 80 && !strings.Contains(gauge, "コンテキスト") || !strings.Contains(gauge, "394k/1m") || !strings.Contains(gauge, "98.00%") || !strings.Contains(gauge, "~69.0 tok/s") {
+		if strings.Contains(header, "裏で作業中 子8") != (f.View == ViewChat) || !strings.Contains(band, "承認待ち 1件") || !strings.Contains(band, "+1") || size[0] >= 104 && !strings.Contains(gauge, "コンテキスト") || !strings.Contains(gauge, "394k/1m") || !strings.Contains(gauge, "98.0%") || !strings.Contains(gauge, "~69.0 tok/s") {
 			t.Fatal("scene header/band/gauge missing", size, header, band, gauge)
 		}
-		if size[0] >= 120 && (!strings.Contains(gauge, "98.00%") || strings.Contains(gauge, "累計") || !strings.Contains(header, "Claude Opus 5.5 · max")) {
+		if size[0] >= 120 && (!strings.Contains(gauge, "98.0%") || strings.Contains(gauge, "累計") || !strings.Contains(header, "Claude Opus 5.5/max")) {
 			t.Fatal("wide scene lacks model/cache/usage", size, header, gauge)
 		}
 		for _, view := range []ViewMode{ViewSplit, ViewChat, ViewOrchestration} {

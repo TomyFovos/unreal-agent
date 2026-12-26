@@ -202,7 +202,7 @@ func TestMarkdownRenderWrapsHeadingAndNestedItems(t *testing.T) {
 }
 
 func TestMarkdownRenderModeCacheMatchesFreshFrames(t *testing.T) {
-	const width, height = 120, 24
+	const width, height = 120, 40
 	s, u := idleSnapshot(), UIState{View: ViewSplit, Now: time.Unix(100, 0), cache: &bodyCache{}}
 	s.Version, u.Viewer.Version = 1, 1 // Exercise reusable render and conversation caches.
 	s.Entries = []Entry{{Role: "agent", Text: markdownRenderSample1}}
@@ -223,7 +223,7 @@ func TestMarkdownRenderModeCacheMatchesFreshFrames(t *testing.T) {
 			frame := cachedFrameOracle(t, s, u, width, height)
 			y := frame.ConversationY
 			want := "  " + mode.bullet + " 表：全角の幅で列をそろえる"
-			if prose, bullet := sgrRE.ReplaceAllString(frame.Lines[y+1], ""), sgrRE.ReplaceAllString(frame.Lines[y+3], ""); !strings.Contains(prose, "。"+mode.inline+" の字下げ") || bullet != want {
+			if prose, bullet := sgrRE.ReplaceAllString(frame.Lines[y+1], ""), sgrRE.ReplaceAllString(frame.Lines[y+3], ""); !strings.Contains(prose, "。"+mode.inline+" の字下げ") || strings.TrimRight(bullet, " ") != want {
 				t.Fatalf("wrong mode: prose %q, bullet %q (want inline %q, bullet %q)", prose, bullet, mode.inline, want)
 			}
 		})

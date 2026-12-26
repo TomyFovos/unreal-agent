@@ -108,10 +108,23 @@ func TestRunningLeadWithWorkerKeepsWorkingPresentation(t *testing.T) {
 			for _, mode := range []ViewMode{ViewSplit, ViewOrchestration} {
 				u.View = mode
 				frame := cachedFrameOracle(t, s, u, 180, 40)
-				if strings.Count(strings.Join(frame.Lines, "\n"), "子が作業中") < len(leads) {
-					t.Errorf("%s clipped the worker activity labels from the lead rows", mode)
-				}
-				for _, id := range leads {
+				for i, id := range leads {
+					h := findTeamHit(t, frame, id, false)
+					if mode == ViewSplit {
+						if h.h != 2 {
+							t.Fatalf("missing task row for %s", id)
+						}
+						// This fixture has no tool-call target in the history.
+						// Each lead should fall back to its own assigned task.
+						want := fmt.Sprintf("lead-%d", i)
+						note := frame.Lines[h.y+1]
+						if !strings.Contains(note, want) || strings.Contains(note, "子が作業中") || strings.Contains(note, "SubagentStart") {
+							t.Errorf("expected task %q without activity labels for %s: %q", want, id, note)
+						}
+					}
+					if !strings.Contains(frame.Lines[h.y], "▶") {
+						t.Errorf("worker activity lost on %s", id)
+					}
 					card := leadCard(t, u.cache.cards, id)
 					if card.state != stateWorking || card.stalled || cardColorStyle(card).fg != stateRun || !strings.Contains(card.now, "子が作業中") {
 						t.Errorf("%s lead incorrectly warns while worker runs: %+v", mode, card)

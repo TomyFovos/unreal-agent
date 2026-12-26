@@ -960,7 +960,6 @@ def launch(args, directory):
     if args.workspace_info:
         print("Workspace: " + str(workspace) + "\nConfig: " + str(paths["config"]) + "\nState: " + str(paths["state"]) + "\nSocket: " + str(paths["socket"]))
         return
-    print("Unreal Agent - Quick Start\nEnter  メッセージ送信   /model  モデル変更\n/permissions  権限変更   Ctrl+D  detach\nFull Access は OS の隔離ではありません。", flush=True)
     env = dict(os.environ, XDG_CONFIG_HOME=str(paths["xdg"]))
     os.chdir(workspace)
     argv = command_for(settings, workspace, paths, session)

@@ -35,12 +35,15 @@ func TestReportedChargesAndBudgetOverrunInAnalysis(t *testing.T) {
 		view string
 		want []string
 	}{
-		{"Usage", []string{"deepseek / worker · go · $0.600 · $0.600000/call", "go-plus · $1.200 · $1.200000/call", "EMA $6.10/h"}},
+		{"Usage", []string{"Tokens excluding cache reads"}},
 		{"Agents", []string{"Calls / budget", "! 2/1"}},
 	} {
 		var text strings.Builder
 		for _, row := range analysisRows(r, analysisTarget{view: tc.view, width: 120}, Theme{}) {
 			text.WriteString(row.plain() + "\n")
+		}
+		if tc.view == "Usage" && (strings.Contains(text.String(), "$") || strings.Contains(text.String(), "EMA")) {
+			t.Fatal("token analysis leaked charges or forecasts", text.String())
 		}
 		for _, want := range tc.want {
 			if !strings.Contains(text.String(), want) {
@@ -100,7 +103,7 @@ func TestRunSpendPollingIsSeparateFromExplicitAnalyze(t *testing.T) {
 					}
 				},
 				AnalysisUsage: func(_ context.Context, since time.Duration, view viewer.AnalysisView) (subagent.UsageReport, error) {
-					if view.View != "Usage" {
+					if view.View != "Agents" {
 						t.Errorf("unexpected ledger view %q", view.View)
 					}
 					mu.Lock()
@@ -162,6 +165,16 @@ func TestRunSpendPollingIsSeparateFromExplicitAnalyze(t *testing.T) {
 		keys <- Key{Name: "down"}
 		keys <- Key{Name: "enter"}
 		synctest.Wait()
+		if _, usageReads = reads(); len(usageReads) != 0 {
+			t.Fatalf("token breakdown accessed charge ledger: %v", usageReads)
+		}
+		keys <- Key{Name: "escape"}
+		synctest.Wait()
+		for range 3 {
+			keys <- Key{Name: "down"}
+		}
+		keys <- Key{Name: "enter"}
+		synctest.Wait()
 		spendReads, usageReads = reads()
 		if len(usageReads) != 1 || usageReads[0] != time.Hour || len(spendReads) != 3 {
 			t.Fatalf("explicit /analyze: Spend=%v Usage=%v", spendReads, usageReads)
@@ -188,12 +201,12 @@ func TestRunSpendSlowReadFailureAndReopen(t *testing.T) {
 		keys <- Key{Text: "/usage"}
 		keys <- Key{Name: "enter"}
 		synctest.Wait()
-		if !strings.Contains(out.text(), "課金額を集計中") || strings.Contains(out.text(), "報告はまだありません") {
+		if !strings.Contains(out.text(), "料金を集計中") || strings.Contains(out.text(), "報告はまだありません") {
 			t.Fatal("pending read shown as empty", out.text())
 		}
 		time.Sleep(16 * time.Second)
 		synctest.Wait()
-		if calls := attempts.Load(); calls != 1 || !strings.Contains(out.text(), "課金額を取得できません") || strings.Contains(out.text(), "報告はまだありません") {
+		if calls := attempts.Load(); calls != 1 || !strings.Contains(out.text(), "料金を取得できません") || strings.Contains(out.text(), "報告はまだありません") {
 			t.Fatal("failed read not visible", calls, out.text())
 		}
 		time.Sleep(15*time.Second - time.Nanosecond)
@@ -205,7 +218,7 @@ func TestRunSpendSlowReadFailureAndReopen(t *testing.T) {
 		keys <- Key{Text: "/usage"}
 		keys <- Key{Name: "enter"}
 		synctest.Wait()
-		if calls := attempts.Load(); calls != 2 || !strings.Contains(out.text(), "$8.5") || strings.Contains(out.text(), "課金額を取得できません") {
+		if calls := attempts.Load(); calls != 2 || !strings.Contains(out.text(), "$8.5") || strings.Contains(out.text(), "料金を取得できません") {
 			t.Fatal("reopening did not retry", calls, out.text())
 		}
 	})
@@ -242,5 +255,73 @@ func TestUsageSheetKeepsAmountsAfterPaging(t *testing.T) {
 			}
 			offset += frame.SheetHeight
 		}
+	}
+}
+
+func TestUsageScreenIsIndependentAndNavigable(t *testing.T) {
+	s, u := idleSnapshot(), plainUI()
+	s.Entries = []Entry{{Role: "agent", Text: "transcript sentinel"}}
+	u.Input = "draft sentinel"
+	u.Sheet = &Sheet{usage: true}
+	for i := range 48 {
+		u.Spend = append(u.Spend, ledgerusage.Spend{Provider: fmt.Sprintf("item-%02d", i), Currency: "USD", Today: new(float64(i))})
+	}
+	for _, view := range []ViewMode{ViewChat, ViewSplit, ViewOrchestration} {
+		u.View = view
+		for _, size := range [][2]int{{1, 1}, {20, 2}, {46, 6}, {80, 24}, {120, 40}} {
+			u.Sheet.Offset = 0
+			w, h := size[0], size[1]
+			f := RenderFrame(s, u, w, h)
+			bounds(t, f, w, h)
+			text := frameText(f)
+			if !f.HideCursor || strings.Contains(text, "sentinel") || strings.Contains(text, "キャッシュヒット") {
+				t.Fatal("usage panel leaked chat or composer", text)
+			}
+			if w < 80 {
+				continue
+			}
+			if f.SheetHeight != h-2 || !strings.Contains(text, "残りの利用枠と料金") ||
+				!strings.Contains(text, "詳細・リセット時刻は /analyze") || !strings.Contains(text, "Esc 閉じる") {
+				t.Fatal("unusable full-screen panel", text)
+			}
+			for _, step := range []struct {
+				name string
+				want int
+			}{
+				{"down", 1}, {"up", 0}, {"wheeldown", 3}, {"wheelup", 0},
+				{"pagedown", min(h-2, f.ScrollMax)}, {"pageup", 0}, {"end", f.ScrollMax}, {"home", 0},
+			} {
+				u.usageKey(Key{Name: step.name}, f)
+				f = RenderFrame(s, u, w, h)
+				if f.SheetOffset != step.want {
+					t.Fatalf("%s: got offset %d, want %d", step.name, f.SheetOffset, step.want)
+				}
+			}
+		}
+	}
+	u.usageKey(Key{Name: "enter", Paste: true}, Frame{})
+	if !u.usageOpen() {
+		t.Fatal("paste closed panel")
+	}
+	u.usageKey(Key{Name: "escape"}, Frame{})
+	if u.usageOpen() || u.Input != "draft sentinel" {
+		t.Fatal("dismissal lost draft")
+	}
+}
+
+func TestUsageScreenDistinguishesMissingFromZero(t *testing.T) {
+	s, u := idleSnapshot(), plainUI()
+	u.Sheet = &Sheet{usage: true}
+	panel := func() string { return frameText(RenderFrame(s, u, 120, 24)) }
+	if !strings.Contains(panel(), "利用枠・料金の報告はまだありません。") {
+		t.Fatal(panel())
+	}
+	u.Spend = []ledgerusage.Spend{{Provider: "opencode-go", Currency: "USD"}}
+	if !strings.Contains(panel(), "OpenCode Go 料金不明") || strings.Contains(panel(), "$0") {
+		t.Fatal(panel())
+	}
+	u.Spend[0].Today = new(0.0)
+	if !strings.Contains(panel(), "$0.0") || strings.Contains(panel(), "料金不明") {
+		t.Fatal(panel())
 	}
 }

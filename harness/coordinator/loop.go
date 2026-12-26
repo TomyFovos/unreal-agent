@@ -37,6 +37,7 @@ const toolCallRunGracePeriod = time.Second
 const interruptedOperationResult = "中断されたため結果は不明。必要なら状態を確かめてから続けること"
 
 type coordinator struct {
+	approvals    approvalWaits
 	dependencies Dependencies
 	state        loopState
 	stop         stopState
@@ -151,6 +152,7 @@ type toolCallKey struct {
 }
 
 type toolCallContext struct {
+	withdraw      func(operation.ID) bool
 	canFinish     bool
 	finishWaiting []string
 	operations    []operation.Operation
@@ -356,6 +358,12 @@ func (current *coordinator) runLoop(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 
+		case <-current.approvals.wake:
+			current.approvals.wake = nil
+			if !wake() {
+				return ctx.Err()
+			}
+
 		case received := <-current.replyResults:
 			if !wake() {
 				return ctx.Err()
@@ -538,6 +546,17 @@ func (current *coordinator) stopIdle(reason string) {
 }
 
 func (current *coordinator) processEvents(ctx context.Context) (bool, error) {
+	// A completed answer need not wait for the next batch of operational
+	// updates. The single coordinator still owns durable writes and handoff.
+	if current.replyRunningID != "" && ctx.Err() == nil && current.stop.request.Mode != inbox.StopHard {
+		select {
+		case received := <-current.replyResults:
+			if err := current.acceptReplyPath(ctx, received); err != nil {
+				return false, err
+			}
+		default:
+		}
+	}
 	inputs, err := slurpChannel(ctx, current.dependencies.Inbox.Output())
 	if err != nil {
 		return false, fmt.Errorf("slurp inbox: %w", err)
@@ -572,6 +591,11 @@ func (current *coordinator) processEvents(ctx context.Context) (bool, error) {
 	}
 	if llm.RequiresToolBatch(current.dependencies.LLM) && len(current.state.toolCalls) != 0 {
 		return false, nil
+	}
+	// Never interpose a completion between a provider's tool calls and
+	// the batch of results it requires.
+	if err := current.recordApprovalCompletions(ctx); err != nil {
+		return false, err
 	}
 	if current.held() {
 		return false, nil
@@ -783,7 +807,10 @@ func (current *coordinator) handleStop(ctx context.Context) (bool, error) {
 }
 
 func (current *coordinator) isIdle() bool {
-	return current.cancelModel == nil && current.modelRetry == nil && !current.state.callModel && len(current.completedChildren) == 0 && current.wakingInputs() == 0 &&
+	// A forked reply is quiet for model scheduling, but StopWhenIdle must
+	// still wait for its result to be recorded or handed back.
+	return current.replyRunningID == "" && current.cancelModel == nil && current.modelRetry == nil &&
+		!current.state.callModel && len(current.completedChildren) == 0 && current.wakingInputs() == 0 &&
 		len(current.state.toolCalls) == 0 && !current.hasPendingOperations()
 }
 
@@ -829,6 +856,15 @@ func (current *coordinator) acceptStop(request inbox.ControlMessage) {
 		return
 	}
 	current.stop.request = request
+	if request.Mode == inbox.StopHard {
+		// Disable both new forks and late results while Operations drain.
+		// Cancel now and join at runLoop exit so a slow provider cannot
+		// delay cancellation of the other work.
+		current.replyResults = nil
+		if current.cancelReply != nil {
+			current.cancelReply()
+		}
+	}
 }
 
 func (current *coordinator) pendingInputs() int {
@@ -912,11 +948,6 @@ func (current *coordinator) waitingForOwnToolBatch() bool {
 // Ready notices, progress updates and a child's notice of work the harness
 // already checked and accepted never wake an idle parent. The parent reads
 // them with the next request it makes for another reason.
-func quietPeer(input inbox.Input) bool {
-	peer, err := input.DecodePeerMessage()
-	return err == nil && quietPeerMessage(peer)
-}
-
 func quietPeerMessage(peer inbox.PeerMessage) bool {
 	return peer.Kind == "ready" || peer.Kind == "progress" || peer.Kind == "ended" && peer.AutoAccepted
 }
@@ -1217,13 +1248,16 @@ func (current *coordinator) handleInboxInputs(ctx context.Context, inputs []inbo
 		if input.Kind == inbox.InputPeer && current.recordedInputIDs[input.ID] {
 			continue
 		}
+		// Applying one peer input already validates and classifies its full
+		// payload. Reuse that result rather than decoding a long report again.
+		quietBefore := current.state.quietInputs
 		if err := current.handleInboxInput(ctx, input); err != nil {
 			return err
 		}
 		if input.Kind == inbox.InputExternal && current.cancelModel == nil && !current.replyOwnsInput(input.ID) {
 			current.state.callModel = true
 		}
-		if input.Kind == inbox.InputPeer && !quietPeer(input) && current.cancelModel == nil && !current.waitingForOwnToolBatch() {
+		if input.Kind == inbox.InputPeer && current.state.quietInputs == quietBefore && current.cancelModel == nil && !current.waitingForOwnToolBatch() {
 			current.stopIdle("peer_input")
 			if current.usageRetryAt.IsZero() {
 				current.modelRetry = nil
@@ -1707,6 +1741,7 @@ func (current *coordinator) applyItem(item sessionstore.Item, decodedPeer *inbox
 		}
 		// FIXME: Forks leave inherited calls without results and retain pending-input accounting.
 		clear(current.state.toolCalls)
+		current.approvals = approvalWaits{}
 		current.windowContinuation = false
 		current.state.operations = make(map[operation.ID]operation.Operation)
 		clear(current.state.operationRefs)
@@ -2003,7 +2038,15 @@ func (current *coordinator) addToolResultToLocalState(
 	if !exists {
 		return nil
 	}
+	if id := status.Status.WithdrawnApproval; id != "" && call.toolCall.Name == tool.WithdrawApprovalName {
+		// The withdrawal result already informs the model. Do not bill
+		// another turn for the canceled operation, including after replay.
+		delete(current.approvals.background, id)
+	}
 	if accepted := status.Status.AcceptedResult; accepted != nil {
+		if id := status.Status.AwaitingApproval; id != "" {
+			current.approvals.track(id, call.toolCall.Name)
+		}
 		if err := current.projectToolResult(status, *accepted, nil, false); err != nil {
 			return err
 		}
@@ -2083,6 +2126,7 @@ func (current *coordinator) setOperation(value operation.Operation) {
 		delete(current.state.settled, value.ID)
 	}
 	current.state.operations[value.ID] = value
+	current.approvals.observe(value)
 }
 
 func (current *coordinator) settleOperation(value operation.Operation) bool {
@@ -2127,6 +2171,15 @@ func (current *coordinator) scheduleToolCall(
 ) (sessionstore.ToolCallStatus, error) {
 	translator, exists := current.dependencies.Tools.Resolve(call.Name)
 	toolContext := &toolCallContext{canFinish: len(current.state.toolCalls) == 1 && !current.hasPendingOperations()}
+	if call.Name == tool.WithdrawApprovalName {
+		toolContext.withdraw = func(id operation.ID) bool {
+			if _, ok := current.approvals.background[id]; !ok {
+				return false
+			}
+			control := permission.ControllerFromContext(ctx)
+			return control != nil && control.Withdraw(string(id))
+		}
+	}
 	if !toolContext.canFinish && call.Name == "Finish" {
 		for otherKey, other := range current.state.toolCalls {
 			if otherKey != key {
@@ -2212,13 +2265,16 @@ func (current *coordinator) reconcileToolCalls(
 		}
 		if !terminal {
 			translator, _ := current.dependencies.Tools.Resolve(call.toolCall.Name)
-			acceptance, ok := translator.(tool.AcceptanceTranslator)
-			if !ok {
-				continue
-			}
-			result, err := acceptance.AcceptedResult(key.callID, operations[0])
-			if err != nil {
-				return nil, err
+			var result *llm.ToolResult
+			if acceptance, ok := translator.(tool.AcceptanceTranslator); ok {
+				var err error
+				result, err = acceptance.AcceptedResult(key.callID, operations[0])
+				if err != nil {
+					return nil, err
+				}
+			} else if current.handoffApproval(ctx, operations[0]) {
+				status.Status.AwaitingApproval = operations[0].ID
+				result = current.approvalResult(ctx, key.callID, operations[0].ID)
 			}
 			if result == nil {
 				continue

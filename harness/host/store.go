@@ -45,12 +45,12 @@ func (w *serializedStore) Items(ctx context.Context, id session.ID, after sessio
 func (w *serializedStore) AppendInput(ctx context.Context, id session.ID, in inbox.Input) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.store.AppendInput(ctx, id, in)
+	return w.store.AppendInput(ctx, id, w.questionInput(in))
 }
 func (w *serializedStore) AppendInputRecorded(ctx context.Context, id session.ID, in inbox.Input) (sessionstore.Sequence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.store.AppendInputRecorded(ctx, id, in)
+	return w.store.AppendInputRecorded(ctx, id, w.questionInput(in))
 }
 func (w *serializedStore) AppendTurn(ctx context.Context, id session.ID, t session.Turn) error {
 	w.mu.Lock()

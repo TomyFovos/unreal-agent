@@ -35,8 +35,8 @@ func (p *Picker) withModelActions(store ConnectionStore) {
 		return
 	}
 	p.localModels = true
-	p.Options = append(p.Options, "モデル一覧を更新　R", "モデル ID を手動で追加")
-	p.Hint = "Enter モデルを選択　R 一覧を更新"
+	p.Options = append(p.Options, "R モデル一覧を更新")
+
 }
 func catalogFor(store ConnectionStore, back *Picker) (*loginFlow, error) {
 	f := newLogin(store)
@@ -64,5 +64,5 @@ func updateRegistered(p *Picker, profile *provider.Compatible) {
 		p.Options = append(p.Options, SafeText(id))
 		p.Selection = len(p.Options) - 1
 	}
-	p.Options = append(p.Options, "モデル一覧を更新　R", "モデル ID を手動で追加")
+	p.Options = append(p.Options, "R モデル一覧を更新")
 }

@@ -111,15 +111,16 @@ func TestRunRegisteredSubmitUsesDispatcherAndNeverChat(t *testing.T) {
 }
 
 func TestRunPastedLocalCommandsNeverBecomePublicConversation(t *testing.T) {
+	t.Setenv("LC_ALL", "C.UTF-8")
 	for _, tc := range []struct{ input, visible string }{
-		{"/view orchestration", "◆ メイン"},
-		{" \t\n/view orchestration\n", "◆ メイン"},
-		{"/view split", "◆ メイン"},
+		{"/view orchestration", "メイン"},
+		{" \t\n/view orchestration\n", "メイン"},
+		{"/view split", "メイン"},
 		{"/view invalid\nargument", "usage: /view"},
-		{"/export all", "exported to"},
-		{"/model", "catalog unavailable"},
+		{"/export all", "書き出しました"},
+		{"/model", "モデル一覧を取得できません。"},
 		{"/analyze usage", "Overview"},
-		{"/help", "「/」でコマンドを検索"},
+		{"/help", "入力欄で / を押して検索"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			f := conversationFixture("canonical response fixture")

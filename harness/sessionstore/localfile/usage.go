@@ -241,11 +241,21 @@ func projectUsageRecord(line []byte, visit func(UsageRecord), topology bool) err
 				Activity      *llm.ActivityRecord
 				Configuration jsontext.Value
 				Selection     *sessionstore.RuntimeSelection
+				Reply         *struct {
+					InputID inbox.ID
+					Model   string
+					Usage   *llm.Usage
+				}
 			}
 			if err := json.Unmarshal(data, &h); err != nil {
 				return err
 			}
-			if h.Kind == "configuration" || h.Activity != nil || h.Selection != nil {
+			if h.Kind == sessionstore.HostReply && h.Reply != nil && h.Reply.Usage != nil {
+				// Omit reply text, timing and routing metadata from the ledger.
+				out.Host = &sessionstore.HostRecord{Kind: h.Kind, Reply: &sessionstore.Reply{
+					InputID: h.Reply.InputID, Model: h.Reply.Model, Usage: h.Reply.Usage,
+				}}
+			} else if h.Kind == "configuration" || h.Activity != nil || h.Selection != nil {
 				out.Host = &sessionstore.HostRecord{Kind: h.Kind, Activity: h.Activity, Configuration: h.Configuration, Selection: h.Selection}
 			}
 		case sessionstore.ItemInput:

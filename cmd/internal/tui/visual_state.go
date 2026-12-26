@@ -79,6 +79,9 @@ func childVisualState(r viewer.Row, s Snapshot) visualState {
 	}
 	state := operationVisualState(r.ParentOperationStatus)
 	if state == stateWorking {
+		if r.ParentApprovalPending {
+			return stateApproval
+		}
 		switch r.Launch {
 		case viewer.Launching:
 			return stateStarting
@@ -136,7 +139,7 @@ func (s visualState) presentation(t Theme) (mark, word string, color style) {
 	case stateWorking:
 		mark, word, role = t.symbol("▸", ">"), "作業中", stateRun
 	case stateCanceling:
-		mark, word = t.symbol("▸", ">"), "取消中"
+		mark, word = t.symbol("▸", ">"), "停止処理中"
 	case stateApproval:
 		mark, word = "!", "承認待ち"
 	case stateCompleted:
@@ -144,7 +147,7 @@ func (s visualState) presentation(t Theme) (mark, word string, color style) {
 	case stateFailed:
 		mark, word, role = t.symbol("✗", "x"), "失敗", stateBad
 	case stateCanceled:
-		mark, word, role = t.symbol("⊘", "-"), "取消", dimColor
+		mark, word, role = t.symbol("⊘", "-"), "キャンセル済み", dimColor
 	case stateEnded:
 		mark, word, role = t.symbol("▪", "#"), "終了", dimColor
 	case stateStarting:
@@ -154,7 +157,7 @@ func (s visualState) presentation(t Theme) (mark, word string, color style) {
 	case stateUsageWait:
 		mark, word = t.symbol("◌", "."), "利用上限待ち"
 	default:
-		mark, word = "?", "不明"
+		mark, word = "?", "状態不明"
 	}
 	return mark, word, visualStyle(role)
 }

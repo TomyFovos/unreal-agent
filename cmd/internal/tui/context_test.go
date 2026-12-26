@@ -38,7 +38,7 @@ func TestContextAnalysisDerivedMetricsUnknownUsageAndResponsiveSheets(t *testing
 			// Exercise the viewport independently of the live history reader.
 			u := UIState{Theme: theme, analysis: readyAnalysis(r, "Context", theme, size[0])}
 			frame := RenderFrame(m.Snapshot(), u, size[0], size[1])
-			if len(frame.Lines) != size[1] || frame.CursorY != size[1]-1 || strings.Contains(frame.Lines[len(frame.Lines)-2], "Ask") {
+			if len(frame.Lines) != size[1] || frame.CursorY != size[1]-1 || strings.Contains(frame.Lines[len(frame.Lines)-2], "Input or /") {
 				t.Fatal("context sheet escaped the full-screen viewport")
 			}
 			for _, line := range frame.Lines {

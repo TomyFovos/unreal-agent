@@ -7,7 +7,6 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/credential"
 	"github.com/unreallabsai/unreal-agent/harness/modelcatalog"
 	"github.com/unreallabsai/unreal-agent/harness/provider"
-	"github.com/unreallabsai/unreal-agent/internal/buildfeatures"
 	"strings"
 	"testing"
 	"time"
@@ -41,15 +40,9 @@ func TestLoginKeyNeverReachesConversation(t *testing.T) {
 		})
 	}()
 	waitFor(t, func() bool { return strings.Contains(out.text(), "入力待ち") })
-	keys <- Key{Text: "/login"}
+	keys <- Key{Text: "/login manual"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "ログインと接続設定") })
-	for range 3 {
-		keys <- Key{Name: "down"}
-	}
-	if buildfeatures.OpenCodeGoEnabled {
-		keys <- Key{Name: "down"}
-	}
+	waitFor(t, func() bool { return strings.Contains(out.text(), "モデル ID を手動で追加") })
 	keys <- Key{Name: "enter"}
 	for _, field := range []string{"https://example.invalid/v1/chat/completions/", "Example"} {
 		keys <- Key{Text: field, Paste: true}

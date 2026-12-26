@@ -39,9 +39,9 @@ func commandSession(t *testing.T, cfg Config) (*screenObserver, func(...Key)) {
 }
 
 func TestCommandPanelsOwnInput(t *testing.T) {
-	titles := map[string]string{"/stop": "Main agent: interrupt", "/resume": "操作をやめる", "/detach": "操作をやめる",
-		"/model": "catalog unavailable", "/permissions": "Permissions", "/usage": "/analyze", "/copy": "Copy to the clipboard",
-		"/export": "Latest response", "/view": "Orchestration", "/help": "「/」でコマンドを検索"}
+	titles := map[string]string{"/stop": "メインの作業を中断", "/resume": "操作をやめる", "/detach": "操作をやめる",
+		"/model": "モデル一覧を取得できません", "/permissions": "Permissions", "/usage": "/analyze", "/copy": "クリップボードにコピー",
+		"/export": "最新の応答", "/view": "Orchestration", "/help": "入力欄で / を押して検索"}
 	for cmd, title := range titles {
 		t.Run(cmd, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestPartialStopRetriesOnlyRemainingRequests(t *testing.T) {
 			}
 			send("/resume")
 			key(Key{Name: "enter"})
-			if !strings.Contains(out.text(), "すでに使用中") || strings.Contains(out.text(), "別の画面") {
+			if !strings.Contains(out.text(), "この会話は使用中のため、再開できませんでした。") || strings.Contains(out.text(), "別の画面") {
 				t.Fatal(out.text())
 			}
 		})

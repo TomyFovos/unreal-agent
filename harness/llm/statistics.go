@@ -36,8 +36,11 @@ type GenerationStatistics struct {
 	Tokens TokenCounts
 	// ContextTokens is the last model call's input when Tokens sums several
 	// calls. Providers that report one call can keep using Tokens.Input.
-	ContextTokens  int64 `json:",omitzero"`
-	ContextKnown   bool  `json:",omitzero"`
+	ContextTokens int64 `json:",omitzero"`
+	ContextKnown  bool  `json:",omitzero"`
+	// ContextWindow comes from the provider for this model call. Zero
+	// means unreported, never a fallback budget or an estimate.
+	ContextWindow  int64 `json:",omitzero"`
 	DurationMicros int64
 	Source         string
 }

@@ -127,6 +127,52 @@ func TestHumanPermissionGatewayRequiresAuthenticatedPeerAndBoundLease(t *testing
 	if !bytes.Contains(raw, []byte("unauthenticated_control")) {
 		t.Fatal("untrusted transport granted control", string(raw))
 	}
+	control, err := s.PermissionControl(v.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask, err = pc.Request(t.Context(), permission.ControlRequest{Action: "set_mode", Expected: control.Snapshot().Revision, Mode: permission.Ask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqOp := permission.Request{ID: "write-1", Tool: "Write", Scope: "example", Privileged: true, RememberKey: strings.Repeat("a", 64)}
+	first := control.Request(t.Context(), reqOp)
+	prompt := control.Snapshot()
+	if len(prompt.Pending) != 1 || !prompt.Pending[0].CanRemember {
+		t.Fatal("missing scoped request", prompt)
+	}
+	remember := permission.ControlRequest{Action: "remember", Expected: prompt.Revision, Operation: reqOp.ID}
+	saved, err := pc.Request(t.Context(), remember)
+	if err != nil || saved.Snapshot.Remembered != 1 || len(saved.Snapshot.Pending) != 0 {
+		t.Fatal("remember", err, saved)
+	}
+	permit := <-first
+	if permit.Denial != nil {
+		t.Fatal(permit.Denial)
+	}
+	permit.Release()
+	if _, err := phone.Request(t.Context(), remember); err == nil {
+		t.Fatal("replayed request")
+	}
+	reqOp.ID = "write-2"
+	select {
+	case permit = <-control.Request(t.Context(), reqOp):
+		if permit.Denial != nil {
+			t.Fatal(permit.Denial)
+		}
+		permit.Release()
+	case <-time.After(time.Second):
+		t.Fatal("same operation asked twice")
+	}
+	forgot, err := phone.Request(t.Context(), permission.ControlRequest{Action: "forget", Expected: control.Snapshot().Revision})
+	if err != nil || forgot.Snapshot.Remembered != 0 {
+		t.Fatal("forget", err, forgot)
+	}
+	reqOp.ID = "write-3"
+	after := control.Request(t.Context(), reqOp)
+	if !control.Withdraw(reqOp.ID) || (<-after).Denial == nil {
+		t.Fatal("forget did not restore Ask")
+	}
 	if _, err = client.WatchPermissions(t.Context(), "human", "old"); err == nil {
 		t.Fatal("stale generation got authority")
 	}

@@ -211,13 +211,13 @@ func (d *Decoder) Feed(data []byte) []Key {
 				continue
 			}
 			if !d.paste {
-				if key, ok := mouseWheel(sequence); ok {
+				if key, ok := mouseReport(sequence); ok {
 					keys = append(keys, key)
 				} else if key, ok := keyReport(sequence); ok {
 					if key.Name != "" || key.Text != "" {
 						keys = append(keys, key)
 					}
-				} else if name := map[string]string{"\x1b[3~": "delete", "\x1b[A": "up", "\x1b[B": "down", "\x1b[D": "left", "\x1b[C": "right", "\x1b[H": "home", "\x1b[F": "end", "\x1b[1~": "home", "\x1b[4~": "end", "\x1b[7~": "home", "\x1b[8~": "end", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x1b[1;5H": "historyhome", "\x1b[1;5F": "historyend", "\x1b[7;5~": "historyhome", "\x1b[8;5~": "historyend"}[sequence]; name != "" {
+				} else if name := map[string]string{"\x1b[19~": "review", "\x1b[3~": "delete", "\x1b[A": "up", "\x1b[B": "down", "\x1b[D": "left", "\x1b[C": "right", "\x1b[H": "home", "\x1b[F": "end", "\x1b[1~": "home", "\x1b[4~": "end", "\x1b[7~": "home", "\x1b[8~": "end", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x1b[1;5H": "historyhome", "\x1b[1;5F": "historyend", "\x1b[7;5~": "historyhome", "\x1b[8;5~": "historyend"}[sequence]; name != "" {
 					keys = append(keys, Key{Name: name})
 				}
 			}
@@ -247,7 +247,7 @@ func controlKey(r rune) (Key, bool) {
 	if r == 10 {
 		return Key{Name: "enter"}, true
 	}
-	name := map[rune]string{1: "selectall", 3: "cancel", 4: "detach", 9: "tab", 13: "enter", 15: "tooldetails", 27: "escape", 127: "backspace", 8: "backspace"}[r]
+	name := map[rune]string{1: "selectall", 3: "cancel", 4: "detach", 7: "workpicker", 9: "tab", 13: "enter", 15: "tooldetails", 19: "file-save", 27: "escape", 127: "backspace", 8: "backspace"}[r]
 	return Key{Name: name}, name != ""
 }
 
@@ -267,6 +267,12 @@ func keyReport(sequence string) (Key, bool) {
 		return n
 	}
 	switch {
+	case strings.HasPrefix(sequence, "\x1b[19;") && strings.HasSuffix(sequence, "~"):
+		parts := strings.Split(sequence[len("\x1b[19;"):len(sequence)-1], ":")
+		mods, code = number(parts[0]), 57371
+		if len(parts) > 1 {
+			event = number(parts[1])
+		}
 	case strings.HasPrefix(sequence, "\x1b[27;") && strings.HasSuffix(sequence, "~"):
 		fields := strings.Split(sequence[len("\x1b[27;"):len(sequence)-1], ";")
 		if len(fields) != 2 {
@@ -295,6 +301,8 @@ func keyReport(sequence string) (Key, bool) {
 	m := (mods - 1) &^ (64 | 128) // Caps Lock, Num Lock
 	shift, alt, ctrl := m&1 != 0, m&2 != 0, m&4 != 0
 	switch {
+	case code == 57371 && m == 0 && event == 1: // Kitty F8
+		return Key{Name: "review"}, true
 	case code == 13 && !ctrl && (shift || alt):
 		return Key{Name: "newline", Text: "\n"}, true
 	case code == 13:
@@ -317,39 +325,57 @@ func keyReport(sequence string) (Key, bool) {
 	return Key{}, true
 }
 
-// Only wheel presses have meaning. Mouse clicks/releases/motion, malformed
-// parameters and pasted reports cannot select, approve, submit or insert text.
-func mouseWheel(sequence string) (Key, bool) {
+// Only unmodified left presses can open a visible link or work summary.
+// Other reports cannot select a choice, approve or submit input.
+func mouseReport(sequence string) (Key, bool) {
+	if strings.HasPrefix(sequence, "\x1b[<0;") {
+		pos, _, ok := mousePosition(sequence)
+		if ok {
+			pos.Name = "workclick"
+		}
+		return pos, ok
+	}
+	return mouseWheel(sequence)
+}
+
+func mousePosition(sequence string) (Key, int, bool) {
 	if !strings.HasPrefix(sequence, "\x1b[<") || !strings.HasSuffix(sequence, "M") {
-		return Key{}, false
+		return Key{}, 0, false
 	}
 	params := strings.Split(sequence[3:len(sequence)-1], ";")
 	if len(params) != 3 {
-		return Key{}, false
+		return Key{}, 0, false
 	}
 	var values [3]int
 	for i, part := range params {
 		if len(part) == 0 || len(part) > 4 {
-			return Key{}, false
+			return Key{}, 0, false
 		}
 		for _, r := range part {
 			if r < '0' || r > '9' {
-				return Key{}, false
+				return Key{}, 0, false
 			}
 		}
 		n, err := strconv.Atoi(part)
 		if err != nil {
-			return Key{}, false
+			return Key{}, 0, false
 		}
 		values[i] = n
 	}
-	button := values[0]
-	if button & ^(64|1|4|8|16) != 0 || button&64 == 0 || values[1] < 1 || values[2] < 1 {
+	if values[1] < 1 || values[2] < 1 {
+		return Key{}, 0, false
+	}
+	return Key{MouseX: values[1], MouseY: values[2]}, values[0], true
+}
+
+func mouseWheel(sequence string) (Key, bool) {
+	pos, button, ok := mousePosition(sequence)
+	if !ok || button & ^(64|1|4|8|16) != 0 || button&64 == 0 {
 		return Key{}, false
 	}
-	name := "wheelup"
+	pos.Name = "wheelup"
 	if button&1 != 0 {
-		name = "wheeldown"
+		pos.Name = "wheeldown"
 	}
-	return Key{Name: name, MouseX: values[1], MouseY: values[2]}, true
+	return pos, true
 }

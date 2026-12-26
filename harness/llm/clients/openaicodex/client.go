@@ -209,14 +209,9 @@ func (client *Client) Respond(ctx context.Context, request llm.Request, options 
 	return response, err
 }
 
-// Reply delegates to the responses adapter, which currently reports
-// ErrUnsupported (no forked conversation); the coordinator then keeps the
-// input on the working path.
+// Reply uses the same model translation and usage accounting as Respond.
 func (client *Client) Reply(ctx context.Context, req llm.ReplyRequest) (llm.ReplyResult, error) {
-	if replier, ok := client.adapter.(llm.Replier); ok {
-		return replier.Reply(ctx, req)
-	}
-	return llm.ReplyResult{}, errors.ErrUnsupported
+	return responsesapi.ReplyOnce(ctx, client, req)
 }
 
 func (client *Client) Close() error { return client.remote.Close() }

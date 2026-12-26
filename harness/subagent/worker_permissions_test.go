@@ -130,7 +130,7 @@ var approvalRequest = regexp.MustCompile(`asks for approval of request (\S+):`)
 
 // workerParent starts one worker for task in mode. answer is how the parent's
 // model answers approval requests: "allow", "deny", or "" for not at all.
-func workerParent(t *testing.T, dir string, mode permission.Mode, task, answer string) (*host.Session, *permission.Controller, string, *atomic.Int32) {
+func workerParent(t *testing.T, dir string, mode permission.Mode, task, answer string, remember ...string) (*host.Session, *permission.Controller, string, *atomic.Int32) {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -194,6 +194,21 @@ func workerParent(t *testing.T, dir string, mode permission.Mode, task, answer s
 	key, release := c.AcquireControl()
 	t.Cleanup(release)
 	setParentMode(t, c, key, mode)
+	for _, command := range remember {
+		r := permission.Request{
+			ID: "seed", Tool: "Bash", Privileged: true,
+			RememberKey: permission.ShellRememberKey("/bin/sh", dir, command),
+		}
+		result := c.Request(permission.WithController(t.Context(), c), r)
+		if err := c.DecideAndRemember(key, c.Snapshot().Revision, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		p := <-result
+		p.Release()
+		if p.Denial != nil {
+			t.Fatal(p.Denial)
+		}
+	}
 	payload, _ := json.Marshal("start a worker")
 	if _, err = s.Submit(t.Context(), s.Generation, inbox.Input{ID: "task", Kind: inbox.InputExternal, Payload: payload}); err != nil {
 		t.Fatal(err)
@@ -499,5 +514,25 @@ func TestBusyParentAnswersWithoutANotice(t *testing.T) {
 	}
 	if n := calls.Load(); n > 2 { // the task turn and the child's ended notice
 		t.Fatalf("the parent's model ran %d calls, want at most 2", n)
+	}
+}
+
+// A real child channel checks an exact root grant before sending a request
+// to its parent's model. The next different command still needs a decision.
+func TestWorkerSessionGrant(t *testing.T) {
+	t.Setenv("UNREAL_WORKER_HELPER", "1") // keep the execution environments identical
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "approved")
+	other := filepath.Join(dir, "other")
+	command := "printf ok > " + marker
+	s, c, _, asked := workerParent(t, dir, permission.Ask, command+"\nprintf no > "+other, "deny", command)
+	if result := awaitChild(t, s, true); result.Status != operation.StatusCompleted {
+		t.Fatal(result)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "ok" {
+		t.Fatal("initial grant did not reach child", err)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) || asked.Load() != 1 || c.Snapshot().Remembered != 1 {
+		t.Fatal("different request did not go through model", err, asked.Load())
 	}
 }

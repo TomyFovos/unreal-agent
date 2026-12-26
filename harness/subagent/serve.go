@@ -101,6 +101,10 @@ func Serve(ctx context.Context, input io.ReadCloser, output io.WriteCloser, fact
 		}
 		return nil
 	}
+	factoryCtx := ctx
+	if hello.ID == modelProgressGrantsHandshake && hello.Mode != "" {
+		factoryCtx = context.WithValue(ctx, parentGrantsKey{}, ep)
+	}
 	var child *host.Session
 	var control *permission.Controller // nil for a child with a fixed policy
 	ready := make(chan struct{})
@@ -166,7 +170,7 @@ func Serve(ctx context.Context, input io.ReadCloser, output io.WriteCloser, fact
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
 	for {
-		child, closer, err = factory(ctx, config, link)
+		child, closer, err = factory(factoryCtx, config, link)
 		if !errors.Is(err, localfile.ErrWriterOwned) {
 			break
 		}
@@ -201,9 +205,9 @@ func Serve(ctx context.Context, input io.ReadCloser, output io.WriteCloser, fact
 		return err
 	}
 	if control != nil {
-		workers.Go(func() { forwardApprovals(ctx, ep, control) })
+		workers.Go(func() { forwardApprovals(factoryCtx, ep, control) })
 	}
-	if hello.ID == modelProgressHandshake {
+	if hello.ID == modelProgressHandshake || hello.ID == modelProgressGrantsHandshake {
 		workers.Go(func() { forwardModelProgress(ctx, ep, child, hello.ModelProgress != nil) })
 	}
 	workers.Go(func() { forwardUsageWait(ctx, ep, child, config) })
@@ -340,6 +344,7 @@ func forwardUsageWait(ctx context.Context, ep *endpoint, child *host.Session, co
 // forwardApprovals tells the parent which of this child's requests wait for
 // its decision (U17), and which ended.
 func forwardApprovals(ctx context.Context, ep *endpoint, control *permission.Controller) {
+	parent, _ := ctx.Value(parentGrantsKey{}).(*endpoint)
 	sent := map[string]bool{}
 	for {
 		snapshot, changed := control.Watch()
@@ -347,6 +352,9 @@ func forwardApprovals(ctx context.Context, ep *endpoint, control *permission.Con
 		for _, p := range snapshot.Pending {
 			waiting[p.ID] = true
 			if !sent[p.ID] {
+				if p.CanRemember && parent != nil && control.ResolveInherited(p.ID, parent.consultGrant) {
+					continue
+				}
 				f := ep.envelope("approval")
 				f.Approval = &Approval{ID: p.ID, Tool: p.Tool, Scope: p.Scope}
 				if ep.write(ctx, f) != nil {

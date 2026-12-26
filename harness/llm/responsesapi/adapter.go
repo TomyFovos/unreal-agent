@@ -103,11 +103,8 @@ type adapter struct {
 var _ llm.Adapter = (*adapter)(nil)
 var _ llm.Replier = (*adapter)(nil)
 
-// Reply is not implemented for the responses family yet: there is no forked
-// conversation to answer from, so it reports ErrUnsupported and the caller
-// keeps the input on the working path.
-func (adapter *adapter) Reply(context.Context, llm.ReplyRequest) (llm.ReplyResult, error) {
-	return llm.ReplyResult{}, errors.ErrUnsupported
+func (a *adapter) Reply(ctx context.Context, req llm.ReplyRequest) (llm.ReplyResult, error) {
+	return ReplyOnce(ctx, a, req)
 }
 
 func NewAdapter(remote *primitives.RemoteClient, config Config) (llm.Adapter, error) {
@@ -149,6 +146,17 @@ func NewAdapter(remote *primitives.RemoteClient, config Config) (llm.Adapter, er
 }
 
 func (adapter *adapter) Respond(ctx context.Context, request llm.Request, options llm.RequestOptions) (llm.Response, error) {
+	// The coordinator handles failed replies and accounts for their returned
+	// usage. Do not retry a fork or publish into the working turn's observers.
+	if reply, _ := ctx.Value(replyKey{}).(bool); reply {
+		if _, addsTools := adapter.extensions["tools"]; addsTools {
+			return llm.Response{}, errors.ErrUnsupported
+		}
+		fork := *adapter
+		fork.maxAttempts, fork.maxStreamAttempts = 1, 1
+		fork.trace, fork.observeHeaders, fork.onHTTPResponseComplete = nil, nil, nil
+		adapter = &fork
+	}
 	key := ""
 	if options.CacheKey != "" {
 		key = fmt.Sprintf("%x", sha256.Sum256([]byte(options.CacheKey)))

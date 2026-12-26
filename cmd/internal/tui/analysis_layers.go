@@ -89,6 +89,21 @@ func (p *analysisPainter) layers(r analysis.Report, s layerSelection) {
 		return
 	}
 	a := r.Tree.Orchestration
+	var team []analysis.TeamPeriod
+	if r.Dashboard != nil {
+		team = r.Dashboard.Team
+	}
+	if len(team) == 0 {
+		team = analysis.TeamPeriods(a, r.Tree.Work)
+	}
+	if len(team) > 0 {
+		if team[0].Records > 0 {
+			p.layerUsage(p.tr("Order unknown", "発注元不明"), team[0].ByOrder)
+		}
+		if team[0].Timed > 0 {
+			p.layerUsage(p.tr("Time unknown", "発生期間不明"), team[0].ByTime)
+		}
+	}
 	p.layerUsage(p.tr("Team", "全体"), a.Total)
 	p.layerUsage(p.tr("Main", "メイン"), a.Actors[0].Usage)
 	p.layerUsage(p.tr("Descendants", "配下"), a.Delegated)
@@ -118,6 +133,30 @@ func (p *analysisPainter) layers(r analysis.Report, s layerSelection) {
 			mode = p.tr("History", "履歴")
 		}
 		p.add(fmt.Sprintf("%s #%d   %s", mode, i+1, periodLabel(x)), strong)
+		for _, v := range team {
+			if v.ID == "" || v.ID != x.ID {
+				continue
+			}
+			if v.Records > 0 {
+				p.layerUsage(p.tr("By order", "発注元で集計"), v.ByOrder)
+				p.layerUsage(p.tr("  Main", "  本人"), v.Own)
+				p.layerUsage(p.tr("  Descendants", "  配下"), v.Descendants)
+				if v.CarriedOut.Known {
+					p.layerUsage(p.tr("  Used outside interval", "  うち期間外の消費"), v.CarriedOut)
+				}
+			}
+			if v.Timed > 0 {
+				p.layerUsage(p.tr("By time", "発生時刻で集計"), v.ByTime)
+			}
+			if v.CarriedIn.Known {
+				p.layerUsage(p.tr("  From other intervals", "  うち他期間の発注"), v.CarriedIn)
+			}
+			avg := absentMeasure
+			if v.Finished > 0 {
+				avg = secondsText(v.Elapsed.Seconds() / float64(v.Finished))
+			}
+			p.note(fmt.Sprintf(p.tr("Work %d · mean %s (%d timed) · returned %d · reassigned %d", "仕事 %d件 · 平均 %s（計測%d件）· 差し戻し %d · 再委譲 %d"), v.Work, avg, v.Finished, v.Returned, v.Reassigned), normal)
+		}
 		if x.Samples > 0 {
 			p.layerUsage(fmt.Sprintf(p.tr("%d records", "%d 記録"), x.Samples), x.Usage)
 			p.add(fmt.Sprintf(p.tr("Missing fields %d   Different response model %d", "一部欠測 %d   応答モデル相違 %d"), x.Missing, x.DifferentModel), meta)

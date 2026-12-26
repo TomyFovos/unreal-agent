@@ -47,7 +47,7 @@ func (e *purposeEditor) eligibleParents() []orchestration.Purpose {
 func (e *purposeEditor) drawLimits() {
 	p, r := e.picker, e.role()
 	p.Title = "親と並列数　·　" + SafeText(r.Name)
-	p.Options = []string{"全体上限　" + limitText(r.MaxActive), "親別上限　" + limitText(r.MaxPerParent)}
+	p.Options = []string{"合計上限　" + limitText(r.MaxActive), "親ごとの上限　" + limitText(r.MaxPerParent)}
 	for _, parent := range e.eligibleParents() {
 		mark := "[ ] "
 		if slices.Contains(r.Parents, parent.ID) {
@@ -57,13 +57,13 @@ func (e *purposeEditor) drawLimits() {
 	}
 	switch p.Selection {
 	case 0:
-		p.Hint = "この役割を同時に動かす合計数。0 で既定"
+		p.Hint = "この役割を同時に実行できる合計数　0 で既定値を使用"
 	case 1:
-		p.Hint = "親1人あたりの同時実行数。0 で既定"
+		p.Hint = "親エージェント1人あたりの同時実行数　0 で既定値を使用"
 	default:
-		p.Hint = "選んだ親だけが依頼できます。未選択で既定の範囲"
+		p.Hint = "選択した親だけがこの役割に依頼できます。未選択で既定の範囲"
 	}
-	p.Footer = []string{"Enter 上限編集　Space 親を選択・解除　Esc 戻る"}
+	p.Footer = []string{"Space 親を選択・解除"}
 }
 
 func (e *purposeEditor) limitsKey(key string) {
@@ -76,9 +76,9 @@ func (e *purposeEditor) limitsKey(key string) {
 	}
 	switch i := e.picker.Selection; i {
 	case 0, 1:
-		field, n := "全体上限", r.MaxActive
+		field, n := "合計上限", r.MaxActive
 		if i == 1 {
-			field, n = "親別上限", r.MaxPerParent
+			field, n = "親ごとの上限", r.MaxPerParent
 		}
 		e.edit(field, strconv.Itoa(n))
 		e.input.Apply(Key{Name: "selectall"})
@@ -103,9 +103,9 @@ func (e *purposeEditor) submitLimit(value string) {
 		return
 	}
 	switch e.field {
-	case "全体上限":
+	case "合計上限":
 		e.role().MaxActive = n
-	case "親別上限":
+	case "親ごとの上限":
 		e.role().MaxPerParent = n
 	default:
 		return

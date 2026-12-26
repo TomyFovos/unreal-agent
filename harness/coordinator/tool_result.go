@@ -28,7 +28,7 @@ func (current *coordinator) projectToolResult(status sessionstore.ToolCallStatus
 }
 
 func terminalResultState(status sessionstore.ToolCallStatus, translator tool.ResultTranslator, running bool) llm.ToolResultState {
-	if running {
+	if running || status.Status.AwaitingApproval != "" {
 		return llm.ToolResultPending
 	}
 	if status.Status.Error == interruptedOperationResult {

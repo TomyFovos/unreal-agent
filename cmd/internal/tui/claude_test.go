@@ -19,7 +19,7 @@ func TestClaudeModelPickerUsesProviderCatalogAndExistingEffortNavigation(t *test
 		t.Fatal(e)
 	}
 	p := modelPicker(c, current)
-	if p.Kind != "model" || !strings.Contains(p.Hint, "text-only") {
+	if p.Kind != "model" || !strings.Contains(p.Hint, "テキストのみ") {
 		t.Fatal("Claude capability not disclosed")
 	}
 	p.move(1)
@@ -31,7 +31,7 @@ func TestClaudeModelPickerUsesProviderCatalogAndExistingEffortNavigation(t *test
 		t.Fatal("navigation committed runtime")
 	}
 	unavailable := modelPicker(modelcatalog.Catalog{}, current)
-	if len(unavailable.Options) != 1 || !strings.Contains(unavailable.Hint, "catalog unavailable") {
+	if len(unavailable.Options) != 1 || !strings.Contains(unavailable.Hint, "一覧を取得できない") {
 		t.Fatal("guessed fallback catalog")
 	}
 	u := viewer.Usage{Known: true, Partial: true, Output: 3, Unknown: []llm.UsageField{llm.UsageInput}}
@@ -54,7 +54,7 @@ func TestClaudeTrustedPolicyAnalysisKeepsLiveDockResponsive(t *testing.T) {
 		for _, theme := range []Theme{{}, {NoColor: true}, {Plain: true}, {ASCII: true}} {
 			u := UIState{Theme: theme, analysis: readyAnalysis(r, "Overview", theme, size[0])}
 			f := RenderFrame(m.Snapshot(), u, size[0], size[1])
-			if len(f.Lines) != size[1] || f.CursorY != size[1]-1 || strings.Contains(f.Lines[len(f.Lines)-2], "Ask") {
+			if len(f.Lines) != size[1] || f.CursorY != size[1]-1 || strings.Contains(f.Lines[len(f.Lines)-2], "Input or /") {
 				t.Fatal("trust metadata escaped the full-screen viewport", size)
 			}
 			for _, line := range f.Lines {

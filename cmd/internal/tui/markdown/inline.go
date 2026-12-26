@@ -489,7 +489,7 @@ func (p *inlineParser) webBoundary(i int) bool {
 		}
 	}
 	r, _ := utf8.DecodeLastRuneInString(p.line[:i])
-	return unicode.IsSpace(r) || strings.ContainsRune("([{\"'", r)
+	return terminaltext.WebBoundary(r)
 }
 
 func (p *inlineParser) bareURLEnd(start, scheme int) (end int, escaped bool) {
@@ -499,7 +499,7 @@ func (p *inlineParser) bareURLEnd(start, scheme int) (end int, escaped bool) {
 scan:
 	for end < len(s) {
 		r, n := utf8.DecodeRuneInString(s[end:])
-		if unicode.IsSpace(r) || strings.ContainsRune("<>\"`", r) {
+		if unicode.IsSpace(r) || strings.ContainsRune("<>\"`"+terminaltext.BareURLStops, r) {
 			break
 		}
 		if r == '\\' {
@@ -527,7 +527,7 @@ scan:
 	for end > start+scheme {
 		r, n := utf8.DecodeLastRuneInString(s[start:end])
 		switch {
-		case strings.ContainsRune(".,!?;。、『』」", r):
+		case strings.ContainsRune(".,!?;", r):
 		case r == ')' && parens < 0:
 			parens++
 		case r == ']' && brackets < 0:

@@ -48,13 +48,13 @@ func TestCommandMenuArrowsReachEveryCandidateAndScrollBothWays(t *testing.T) {
 				if f.ConversationHeight < 3 || e.Text() != "/" || e.cursor != 1 {
 					t.Fatal("menu navigation altered input or consumed the conversation")
 				}
-				if size[1] >= 16 && (!strings.Contains(frameText(f), "^C 停止") || !strings.Contains(frameText(f), "^D 切離")) {
-					t.Fatal("command navigation hints hid stop/detach")
+				if size[1] >= 16 && !strings.Contains(frameText(f), "Esc 閉じる   Enter 開く") {
+					t.Fatal("command actions missing")
 				}
 				u.MenuOffset = f.MenuOffset
 				return f
 			}
-			if f := check(0); !strings.Contains(frameText(f), "↓ more") {
+			if f := check(0); !strings.Contains(frameText(f), "↓ 続き") {
 				t.Fatal("missing below-viewport indication")
 			}
 			for i := 1; i < len(menu); i++ {
@@ -63,7 +63,7 @@ func TestCommandMenuArrowsReachEveryCandidateAndScrollBothWays(t *testing.T) {
 				}
 				check(i)
 			}
-			if u.MenuOffset == 0 || !strings.Contains(frameText(check(len(menu)-1)), "↑ more") {
+			if u.MenuOffset == 0 || !strings.Contains(frameText(check(len(menu)-1)), "↑ 続き") {
 				t.Fatal("menu did not scroll down")
 			}
 			complete.move(&e, s, &u, 1)
@@ -206,8 +206,8 @@ func TestComposerAtBottomWithMultilineAndResponsiveFooter(t *testing.T) {
 			l := makeLayout(size[0], size[1])
 			input, _, _, _, _ := composer(s, u, l)
 			ruleRow := size[1] - len(input) - 2
-			if !strings.HasPrefix(f.Lines[ruleRow], "─") {
-				t.Fatal("separator did not precede composer")
+			if strings.Contains(f.Lines[ruleRow], strings.Repeat("─", size[0]-1)) {
+				t.Fatal("unnecessary separator above composer")
 			}
 			if strings.Contains(frameText(f), "^D detach") || strings.Contains(frameText(f), "^C stop") {
 				t.Fatal("persistent keyboard help was not removed")
@@ -272,8 +272,8 @@ func TestRunCommandMenuEnterExecutesCompleteCandidate(t *testing.T) {
 				// /stop offers its choices, starting on the main agent.
 				r.selectCommand(t, "/stop")
 				r.keys <- Key{Name: "enter"}
-				waitFor(t, func() bool { return strings.Contains(r.out.text(), "Main agent: interrupt") })
-				moves := map[string][]string{"/stop sub": {"up"}, "/stop main+sub": {"down"}, "/stop session": {"down", "down"}}[name]
+				waitFor(t, func() bool { return strings.Contains(r.out.text(), "メインの作業を中断") })
+				moves := map[string][]string{"/stop sub": {"down"}, "/stop main+sub": {"down", "down"}, "/stop session": {"down", "down", "down"}}[name]
 				for _, move := range moves {
 					r.keys <- Key{Name: move}
 				}
@@ -308,7 +308,7 @@ func TestRunCommandMenuEnterExecutesCompleteCandidate(t *testing.T) {
 					}
 				}
 			default:
-				want := map[string]string{"/help": "「/」でコマンドを検索", "/resume": "会話を再開しました。"}[name]
+				want := map[string]string{"/help": "入力欄で / を押して検索", "/resume": "会話を再開しました。"}[name]
 				waitFor(t, func() bool { return strings.Contains(r.out.text(), want) })
 			}
 			if !strings.HasPrefix(name, "/stop") {
@@ -462,7 +462,7 @@ func TestSplitFirstAndChoicesAfterTheCommand(t *testing.T) {
 	}()
 	waitFor(t, func() bool {
 		header := strings.Split(out.text(), "\n")[0]
-		return strings.Contains(out.text(), "FIRST VIEW RESPONSE") && strings.Contains(header, "入力待ち") && !strings.Contains(header, "Split") && strings.Contains(out.text(), "Chat") && strings.Contains(out.text(), "◆ メイン")
+		return strings.Contains(out.text(), "FIRST VIEW RESPONSE") && strings.Contains(header, "入力待ち") && !strings.Contains(header, "Split") && !strings.Contains(out.text(), "Chat") && strings.Contains(out.text(), "メイン")
 	})
 	keys <- Key{Text: "/vi"}
 	waitFor(t, func() bool { return strings.Contains(selectedMenuRow(strings.Split(out.text(), "\n")), "/view") })
@@ -475,7 +475,7 @@ func TestSplitFirstAndChoicesAfterTheCommand(t *testing.T) {
 	keys <- Key{Text: "/copy"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Copy to the clipboard") && strings.Contains(out.text(), "すべて") && strings.Contains(out.text(), "Agent  FIRST VIEW RESPONSE")
+		return strings.Contains(out.text(), "クリップボードにコピー") && strings.Contains(out.text(), "すべて") && strings.Contains(out.text(), "Agent  FIRST VIEW RESPONSE")
 	})
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {

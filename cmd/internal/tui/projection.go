@@ -26,6 +26,7 @@ const transcriptDisplayEntries = 1024
 // never written back to the Host, Session, or delegated task.
 type Entry struct {
 	Role, Text, Code string
+	InputID          string // Only human inputs and their matching forked replies.
 	PeerID, PeerKind string
 	// PeerQuiet marks a child's notice of work the harness already checked and
 	// accepted: it never starts a parent turn, as ready and progress do not.
@@ -79,6 +80,7 @@ func projectEntries(item host.HistoryItem, scopes *llm.ToolScopes) []Entry {
 		}
 		if d.Kind == sessionstore.HostReply && d.Reply != nil && d.Reply.Text != "" {
 			add("agent", d.Reply.Text, "reply")
+			result[len(result)-1].InputID = string(d.Reply.InputID)
 		}
 		if d.Kind == sessionstore.HostContext && d.Context != nil && d.Context.Conversation != nil {
 			r := d.Context.Conversation
@@ -102,6 +104,7 @@ func projectEntries(item host.HistoryItem, scopes *llm.ToolScopes) []Entry {
 			var value string
 			if json.Unmarshal(d.Payload, &value) == nil {
 				add("you", value, "")
+				result[len(result)-1].InputID = string(d.ID)
 			}
 		case inbox.InputPeer:
 			if peer, err := d.DecodePeerMessage(); err == nil {

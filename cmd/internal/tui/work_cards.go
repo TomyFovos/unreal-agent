@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rivo/uniseg"
 	"github.com/unreallabsai/unreal-agent/cmd/internal/tui/markdown"
 	"github.com/unreallabsai/unreal-agent/cmd/internal/tui/terminaltext"
 	"github.com/unreallabsai/unreal-agent/harness/host"
@@ -20,15 +21,18 @@ import (
 // Cards contain display metadata only. BuildOrchestration's bounded operation
 // nodes stay available, while marks and completion beads cover every child.
 type workCard struct {
-	id                      session.ID
+	id session.ID
+	cardFace
 	nowModelBytes           int // only this trailing part of now is model text; prefixes are UI labels
 	mark, title, now, model string
+	compactModel            string // optional display without the resource path
 	elapsed                 string
 	stats                   string // a child's context · speed · cache, numbers only
 	state                   visualState
 	modelPhase              host.ModelPhase
 	depth                   int
 	main, stalled, observed bool
+	foreground              bool    // main progress normally shown above the editor
 	activity                [10]int // -1 is before creation; zero is observed inactivity
 }
 
@@ -64,8 +68,13 @@ func compatibleEffortSuffix(route string, effort llm.ReasoningEffort) string {
 }
 
 func cardModel(r viewer.Row, names ...map[string]string) string {
+	full, _ := cardModelLabels(r, names...)
+	return full
+}
+
+func cardModelLabels(r viewer.Row, names ...map[string]string) (full, compact string) {
 	if r.Selection == nil {
-		return ""
+		return "", ""
 	}
 	// Optional second map: provider (route) ID -> mark, put in front of
 	// the model text. The short-name map stays keyed by model ID alone.
@@ -87,32 +96,33 @@ func cardModel(r viewer.Row, names ...map[string]string) string {
 		old = " 旧"
 	}
 	if len(names) > 0 {
-		if name := names[0][value]; name != "" {
-			value = name
+		if name := modelAlias(names[0], value); name != "" {
+			value = displayModelAlias(name)
 			if suffix := compatibleEffortSuffix(r.Selection.Provider, r.Selection.Effort); suffix != "" {
 				value += suffix
 			} else if r.Selection.Effort != "" {
 				value += "/" + string(r.Selection.Effort)
 			}
-			return safeCardText(mark + value + old)
+			return safeCardText(mark + value + old), ""
 		}
 	}
 	if r.Selection.Effort != "" {
 		value += " · " + string(r.Selection.Effort)
 	}
-	if mark != "" {
-		value = mark + value
+	// Only shorten a raw model resource. Slashes in user aliases and
+	// effort suffixes belong to the label, not to the resource path.
+	if _, id, ok := strings.Cut(value, "/models/"); ok && id != "" {
+		compact = safeCardText(mark + id + old)
 	}
-	return safeCardText(value + old)
+	return safeCardText(mark + value + old), compact
 }
 
 // cardStats displays the child's latest context size and output speed, and
 // its Session's cumulative cache read share.
 func cardStats(r viewer.Row) string {
 	var parts []string
-	latest := r.LastUsage
-	if latest.Known && latest.Input > 0 && !slices.Contains(latest.Unknown, llm.UsageInput) {
-		parts = append(parts, roundedNumber(latest.Input))
+	if n, known := cardContextInput(r); known && n > 0 {
+		parts = append(parts, roundedNumber(n))
 	}
 	if r.OutputTPSKnown || r.OutputTPS > 0 {
 		parts = append(parts, fmt.Sprintf("%.0f t/s", r.OutputTPS))
@@ -250,6 +260,32 @@ func newWorkCardIndex(s Snapshot, panel viewer.PanelSnapshot, now time.Time, nam
 		main.Selection = s.Selection
 	}
 	cards := []workCard{{id: s.ID, title: "◆ メイン", main: true, model: cardModel(main, names...), now: mainCardPulse(s, main, rows, now), observed: observed(main), activity: activityBuckets(main, now)}}
+	cards[0].cardFace = mainFace(s, main, names...)
+	cards[0].state = stateWorking
+	switch {
+	case !s.Connected || main.NeedsResync:
+		cards[0].state = stateUnknown
+		cards[0].retry = false
+		cards[0].resting = false
+	case runtime(s) == "failed":
+		cards[0].state = stateFailed
+		cards[0].retry = false
+		cards[0].resting = false
+	case !s.Running:
+		cards[0].state = stateEnded
+		cards[0].retry = false
+		cards[0].resting = false
+	case len(s.Permissions.Pending) > 0:
+		cards[0].state = stateApproval
+		cards[0].resting = false
+		cards[0].retry = false
+	case modelWaitText(s.Progress) != "":
+		cards[0].state = stateUsageWait
+		cards[0].resting = false
+		cards[0].retry = false
+	}
+	cards[0].foreground = !main.NeedsResync && runtime(s) == "running" && mainBusy(s) &&
+		modelWaitText(s.Progress) == "" && !backgroundActive(s, u)
 	if main.Elapsed.Known {
 		cards[0].elapsed = coarseDuration(main.Elapsed.Value)
 	}
@@ -289,9 +325,17 @@ func newWorkCardIndex(s Snapshot, panel viewer.PanelSnapshot, now time.Time, nam
 		seen[r.ID] = true
 		depth = max(depth, max(0, r.Depth-1))
 		nowText, fromModel := currentChildOperation(r)
-		card := workCard{id: r.ID, mark: marks[r.ID], title: childTitle(r), state: states[r.ID], depth: depth, elapsed: childElapsed(r, s, u), model: cardModel(r, names...), stats: cardStats(r), now: nowText, observed: observed(r), activity: activityBuckets(r, now)}
+		card := workCard{id: r.ID, mark: marks[r.ID], title: childTitle(r), state: states[r.ID], depth: depth, elapsed: childElapsed(r, s, u), stats: cardStats(r), now: nowText, observed: observed(r), activity: activityBuckets(r, now)}
+		card.model, card.compactModel = cardModelLabels(r, names...)
+		card.cardFace = childFace(s, r, names...)
 		if fromModel {
 			card.nowModelBytes = len(card.now)
+		} else {
+			// Use the already-sanitized task before adding detail-only status
+			// prefixes. Model prose must never be interpreted as a tool name.
+			if task, ok := strings.CutPrefix(nowText, "SubagentStart "); ok {
+				card.delegatedTask = task
+			}
 		}
 		if card.state == stateWorking {
 			card.modelPhase = r.ModelPhase
@@ -331,6 +375,7 @@ func newWorkCardIndex(s Snapshot, panel viewer.PanelSnapshot, now time.Time, nam
 			walk(r, 0)
 		}
 	}
+	countCardSlots(cards, cardRows)
 	slices.SortFunc(beads, func(a, b workBead) int {
 		if n := a.at.Compare(b.at); n != 0 {
 			return n
@@ -421,11 +466,14 @@ func mainCardTarget(entries []Entry, id operation.ID) string {
 
 // This pulse is local to cards; chat pulse/stateDock migrate in later steps.
 func mainCardPulse(s Snapshot, main viewer.Row, rows []viewer.Row, now time.Time) string {
-	if !s.Connected || main.NeedsResync {
-		return "不明"
+	if !s.Connected {
+		return "接続が切れています"
+	}
+	if main.NeedsResync {
+		return "状態を更新中"
 	}
 	if !s.Running {
-		return "停止"
+		return "停止済み"
 	}
 	if text := modelWaitText(s.Progress); text != "" {
 		return text
@@ -518,6 +566,9 @@ func cardColorStyle(c workCard) style {
 }
 
 func workCardRows(c workCard, width int, t Theme, alternate bool) []line {
+	if c.face != 0 {
+		return compactCardRows(c, width, t)
+	}
 	indent := min(max(0, c.depth*2), max(0, width-1))
 	room := max(0, width-indent-1)
 	bg := cardColor
@@ -554,14 +605,28 @@ func workCardRows(c workCard, width int, t Theme, alternate bool) []line {
 		mark, word, st := c.state.presentation(t)
 		right = textLine(mark+" "+word, st)
 	}
-	// A child's model and effort sit before its elapsed time, so every
-	// view shows what each child runs on.
+	// Keep the badge and status intact. Give a long task up to eight
+	// full-width characters before allowing a model to consume the rest.
 	if c.model != "" && !c.main {
-		model := strings.ReplaceAll(c.model, " · ", t.symbol("·", "/"))
+		available := room - badge.width() - 2 // gaps around the title
 		if right.width() > 0 {
-			model += " "
+			available -= right.width() + 1
 		}
-		right = joined(textLine(model, visualStyle(dimColor)), right)
+		reserve := min(uniseg.StringWidth(c.title), 16, max(0, available/2))
+		budget := available - reserve
+		model := strings.ReplaceAll(c.model, " · ", t.symbol("·", "/"))
+		if uniseg.StringWidth(model) > budget {
+			if c.compactModel != "" {
+				model = strings.ReplaceAll(c.compactModel, " · ", t.symbol("·", "/"))
+			}
+			model = middle(model, budget, t)
+		}
+		if model != "" {
+			if right.width() > 0 {
+				model += " "
+			}
+			right = joined(textLine(model, visualStyle(dimColor)), right)
+		}
 	}
 	if right.width() > 0 {
 		right = joined(textLine(" ", base), right)

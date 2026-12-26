@@ -235,6 +235,10 @@ func (r *UsageReader) allTime(ctx context.Context, root session.ID, entries []us
 		err := r.replay(ctx, e.ID, n, func(row localfile.UsageRecord) {
 			if row.Host != nil && (row.Host.Kind == "configuration" || row.Host.Kind == sessionstore.HostRuntimeApplied) {
 				s.Host(row.At, *row.Host)
+			} else if row.Host != nil && row.Host.Kind == sessionstore.HostReply {
+				if sample, ok := s.Reply(row.At, row.Host.Reply); ok {
+					totals.AddChargeValues(e.Role, sample)
+				}
 			}
 			if row.Response != nil {
 				if _, sample, ok := s.Response(row.At, *row.Response); ok {

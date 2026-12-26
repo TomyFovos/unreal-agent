@@ -35,6 +35,8 @@ import (
 type modelRequest struct {
 	FallbackRevision *uint64        `json:",omitzero"`
 	PurposeID        string         `json:",omitzero"`
+	InspectAll       bool           `json:",omitzero"`
+	PlannedCount     int            `json:",omitzero"`
 	WorkID           string         `json:",omitzero"`
 	PurposeSettings  *purposeConfig `json:",omitzero"`
 	PurposeDefaults  bool           `json:",omitzero"`
@@ -62,6 +64,7 @@ type modelRequest struct {
 type modelReply struct {
 	MayTryCandidate bool                    `json:",omitzero"`
 	ChildPurposes   string                  `json:",omitzero"`
+	ChildProviders  string                  `json:",omitzero"`
 	PurposeSettings *purposeConfig          `json:",omitzero"`
 	Children        []childState            `json:",omitzero"`
 	Catalog         *modelcatalog.Catalog   `json:",omitzero"`
@@ -102,6 +105,7 @@ type modelUI struct {
 	openCodeGo    *openCodeGoCatalog
 	subagentModel subagentModelScope
 	childLayer    string
+	connections   connectionDirectory
 }
 
 func (h modelUI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -112,12 +116,13 @@ func (h modelUI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid local request", 400)
 		return
 	}
-	if h.childLayer != "" && peek.Action != "child.start" && peek.Action != "child.send-parent" && peek.Action != "child.continue" && peek.Action != "child.list" && peek.Action != "child.purposes" {
+	childAction := peek.Action == "child.start" || peek.Action == "child.send-parent" || peek.Action == "child.continue" || peek.Action == "child.list" || peek.Action == "child.purposes" || peek.Action == "child.providers"
+	if h.childLayer != "" && !childAction {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		h.next.ServeHTTP(w, r)
 		return
 	}
-	if peek.Action != "launcher.check" && peek.Action != "runtime.health" && peek.Action != "model.catalog" && peek.Action != "model.select" && peek.Action != "model.providers" && peek.Action != "model.purposes" && peek.Action != "model.versions" && peek.Action != "child.start" && peek.Action != "child.send-parent" && peek.Action != "child.continue" && peek.Action != "child.list" && peek.Action != "child.purposes" && peek.Action != "subagent.providers" && peek.Action != "subagent.select" {
+	if peek.Action != "launcher.check" && peek.Action != "runtime.health" && peek.Action != "model.catalog" && peek.Action != "model.select" && peek.Action != "model.providers" && peek.Action != "model.purposes" && peek.Action != "model.versions" && !childAction && peek.Action != "subagent.providers" && peek.Action != "subagent.select" {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		h.next.ServeHTTP(w, r)
 		return
@@ -170,8 +175,13 @@ func (h modelUI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.writeReply(w, out)
 				return
 			}
+			if peek.Action == "child.providers" {
+				out.ChildProviders = h.runtime.DescribeChildProviders()
+				h.writeReply(w, out)
+				return
+			}
 			if peek.Action == "child.purposes" {
-				out.ChildPurposes, e = h.runtime.ChildPurposes.DescribePurposes(r.Context(), s.ID, h.templates)
+				out.ChildPurposes, e = h.runtime.ChildPurposes.InspectPurposes(r.Context(), s.ID, h.templates, q.InspectAll, q.PlannedCount)
 				if e != nil {
 					out.Error, out.Hint = "purposes_unavailable", e.Error()
 				}
@@ -246,6 +256,11 @@ func (h modelUI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if id == "" && active != nil {
 					id = active.Provider
 				}
+			}
+			if h.connections.missingProfile(id) {
+				out.Error, out.Hint = "provider_unavailable", "接続先が削除されました。/model を開き直してください"
+				h.writeReply(w, out)
+				return
 			}
 			// A route that is being looked for beside the Host is about to
 			// become usable: a selection naming it waits for that search's end
@@ -396,7 +411,8 @@ func (h modelUI) startChild(ctx context.Context, s *host.Session, q modelRequest
 			out.Error, out.Hint = buildfeatures.OpenCodeGoDisabledCode, buildfeatures.OpenCodeGoChildDisabledMessage
 		} else if !subagentRoleAvailable(ctx, h.runtime, id) {
 			out.Error = "provider_unavailable"
-			out.Hint = providerGuidance(id, modelcatalog.AuthRequired.ProviderHint(id), "。ログイン後は /model refresh を実行してください")
+			_, err := h.runtime.ProviderRuntime(id)
+			out.Hint = childProviderHint(id, err != nil, modelcatalog.AuthRequired)
 		} else {
 			out.Error, out.Hint = "invalid_template", "restart the Host to enable built-in child templates"
 		}
@@ -559,16 +575,16 @@ func (h modelUI) validateSubagentChoice(ctx context.Context, selection subagentM
 	// A role setting for a route the Host is still looking for waits for that
 	// search's end, so saving it binds the model list the search reads (U21).
 	if err := h.runtime.AwaitDiscovery(ctx, selection.Provider); err != nil {
-		out.Error, out.Hint = "provider_unavailable", fmt.Sprintf("%s is still being looked for; %s", selection.Provider, modelcatalog.AuthRequired.ProviderHint(selection.Provider))
+		out.Error, out.Hint = "provider_unavailable", viewer.SafeText(selection.Provider)+" の接続先を確認中です。少し待ってから再試行してください。"
 		return modelcatalog.Model{}, false
 	}
 	if _, err := h.runtime.ProviderRuntime(selection.Provider); err != nil || h.runtime.CheckProvider(ctx, selection.Provider) != nil {
-		out.Error, out.Hint = "provider_unavailable", fmt.Sprintf("%s is not registered or available; %s", selection.Provider, modelcatalog.AuthRequired.ProviderHint(selection.Provider))
+		out.Error, out.Hint = "provider_unavailable", viewer.SafeText(selection.Provider)+" · "+childProviderHint(selection.Provider, err != nil, modelcatalog.AuthRequired)
 		return modelcatalog.Model{}, false
 	}
 	catalog, err := h.catalog(ctx, selection.Provider, false)
 	if err != nil || !catalog.Available {
-		out.Error, out.Hint = "provider_unavailable", modelcatalog.CatalogUnavailable.ProviderHint(selection.Provider)
+		out.Error, out.Hint = "provider_unavailable", childProviderHint(selection.Provider, false, modelcatalog.CatalogUnavailable)
 		return modelcatalog.Model{}, false
 	}
 	model, err := catalog.FindSelection(selection.Model)
@@ -582,6 +598,9 @@ func (h modelUI) validateSubagentChoice(ctx context.Context, selection subagentM
 	}
 	if selection.Effort != "" && !model.AllowsEffort(selection.Effort) {
 		out.Error, out.Hint = "unsupported_effort", fmt.Sprintf("model %q does not offer effort %q; offered: %v", selection.Model, selection.Effort, model.Efforts)
+		if model.EffortUnknown && provider.IsCompatible(selection.Provider) {
+			out.Hint = omitChildEffort
+		}
 		return modelcatalog.Model{}, false
 	}
 	return model, true

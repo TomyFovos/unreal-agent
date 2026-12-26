@@ -447,6 +447,9 @@ func (a *adapter) Reply(ctx context.Context, req llm.ReplyRequest) (llm.ReplyRes
 		}
 		return llm.ReplyResult{}, normalize(err)
 	}
+	// Persist the actual connection even if selection changes before the
+	// coordinator commits this reply. Old replies may lack this identity.
+	result.Usage.Provider = a.config.Selection.Provider
 	result.Usage.AuthMethod = string(a.config.Selection.Auth.Method)
 	return result, nil
 }

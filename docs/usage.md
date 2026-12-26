@@ -137,6 +137,8 @@ Each call shares one `max_bytes` allowance across its results. The default is 16
 ### Pasting and File Drop
 
 - **Multiline paste:** Long pastes collapse into `[Pasted text #1 +N lines]` in the input box and never auto-submit until you press `Enter`.
+- **[Desktop terminal](../scripts/desktop/README.md)** — On your PC, run `npm ci --ignore-scripts` in `scripts/desktop`, then `node desktop.cjs SSH_ALIAS SESSION`. Drop a file into that window to attach it to a draft. Press Enter to submit. Select a workspace file with `@` and press Ctrl+S to download it. Click HTTP or HTTPS links to open them on the PC.
+
 - **Windows Sandbox file drop:** You can copy [`scripts/windows/sandbox-drop.cmd`](../scripts/windows/sandbox-drop.cmd) into your Windows `SendTo` folder and rename it to `<sandbox-name>.cmd` (e.g., `development.cmd`). Dropping files onto it copies them into `/home/agent/drop/` inside the Sandbox and places their paths on your clipboard.
 
 ---
@@ -190,7 +192,7 @@ For a single start, add `--model deepseek-v4.1-flash --effort max`. Add `--provi
 
 - **Automatic wake-up.** User input, a child completion notice, or a forwarded question or approval wakes an idle parent, including after a failed parent model turn. During a usage-limit wait, the parent picks up queued reports when the wait ends. Ready and progress notifications stay quiet.
 - **Compact chat display:** Messages from child agents (questions, progress, completion notices) are folded into a single summary line (`┄ 裏の作業 ...`). The main agent's own tool runs (Bash, Read, Edit, ...) count in that line too. The chat keeps the main agent's text and its child dispatches, including those in turns that a child's message started.
-- **Questions for you:** An agent message starting with `【要確認】` (Needs Confirmation) highlights a banner above the input bar until you reply.
+- **Questions for you** appear in the center. Select an option or enter a reply and press Enter. Esc lets you work on other messages without answering. Click the count in the header or press F8 to return. If several requests are waiting, pick one from the list. Answering a question does not grant execution permission.
 - **Approvals:** Child tool requests follow the parent Session's permission mode and are mediated by the parent agent. See [Providers — Delegated GPT work](providers.md#delegated-gpt-work) and [Permissions](permissions.md).
 
 ### Delegation brief

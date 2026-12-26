@@ -95,14 +95,14 @@ func TestAnalysisSheetSwitchRefreshAndResize(t *testing.T) {
 		choose("Usage")
 		request(160)
 		p.accept(<-updates, time.Now(), 160)
-		if len(ledgers) != 1 || ledgers[0].View != "Usage" || p.report.Ledger == nil {
-			t.Fatal("Usage did not fetch just its own ledger", ledgers)
+		if len(ledgers) != 0 || p.report.Ledger != nil {
+			t.Fatal("Token breakdown fetched a charge ledger", ledgers)
 		}
 		fail = true
 		time.Sleep(30 * time.Second)
 		request(160)
 		p.accept(<-updates, time.Now(), 160)
-		if p.report == nil || len(p.rows) == 0 || !strings.Contains(p.problem, "read failed") || len(ledgers) != 1 {
+		if p.report == nil || len(p.rows) == 0 || !strings.Contains(p.problem, "read failed") || len(ledgers) != 0 {
 			t.Fatal("a refresh error lost the visible report or fetched a ledger", p.problem, ledgers)
 		}
 	})
@@ -182,7 +182,8 @@ func TestAnalysisSlowLedgerDoesNotBlockOrReplaceAnotherSheet(t *testing.T) {
 				return subagent.UsageReport{}, ctx.Err()
 			}
 		}
-		for _, name := range []string{"Agents", "Usage"} {
+		for _, cancel := range []bool{true, false} {
+			name := "Agents"
 			p.picker = analyzePicker(name)
 			p.key(Key{Name: "enter"}, Frame{})
 			p.request(read, ledger, Snapshot{}, viewer.PanelSnapshot{}, Theme{}, time.Now(), 100, updates)
@@ -195,7 +196,7 @@ func TestAnalysisSlowLedgerDoesNotBlockOrReplaceAnotherSheet(t *testing.T) {
 			if len(p.rows) == 0 || !p.loadingLedger || p.cancelRead == nil || len(p.saved) != 0 {
 				t.Fatal("preview state", name)
 			}
-			if name == "Agents" {
+			if cancel {
 				p.key(Key{Name: "escape"}, Frame{})
 				time.Sleep(6 * time.Second)
 				if p.loadingLedger || len(updates) != 0 {
@@ -232,4 +233,74 @@ func TestAnalysisRefreshErrorPreservesPickerHit(t *testing.T) {
 	if len(p.rows) != 1 || p.rendered != target || p.problem == "" {
 		t.Fatal("lost visible rows on refresh failure")
 	}
+}
+
+func TestOverviewShowsLiveSessionAgeOutsideCachedReport(t *testing.T) {
+	s, u := idleSnapshot(), plainUI()
+	u.Now = time.Unix(1800000000, 0)
+	u.Viewer.Rows = []viewer.Row{
+		{ID: "worker", Elapsed: viewer.Duration{Known: true, Value: 10 * time.Second}},
+		{ID: s.ID, Runtime: viewer.RuntimeRunning, Elapsed: viewer.Duration{Known: true, Value: 1369*time.Hour + 47*time.Minute}},
+	}
+	p := &analysisScreen{view: "Overview", ja: true, rows: []line{textLine("cached graph", normal)}, rendered: analysisTarget{view: "Overview", width: 99}}
+	u.analysis = p
+	first := RenderFrame(s, u, 100, 24)
+	if !strings.Contains(first.Lines[0], analysisQuestion(p.view, true)) || !strings.HasSuffix(first.Lines[0], "開始から 1369h47m") || first.Lines[1] != "cached graph" {
+		t.Fatal(first.Lines[:2])
+	}
+	u.Viewer.Rows[1].Elapsed.Value += time.Minute
+	second := RenderFrame(s, u, 100, 24)
+	if !strings.HasSuffix(second.Lines[0], "開始から 1369h48m") || second.Lines[1] != first.Lines[1] || p.report != nil {
+		t.Fatal(second.Lines[:2])
+	}
+	if narrow := RenderFrame(s, u, 24, 12); !strings.HasSuffix(narrow.Lines[0], "1369h48m") || textLine(narrow.Lines[0], normal).width() > 23 {
+		t.Fatal(narrow.Lines[0])
+	}
+	p.ja = false
+	if got := RenderFrame(s, u, 100, 24).Lines[0]; !strings.HasSuffix(got, "Session age 1369h48m") {
+		t.Fatal(got)
+	}
+	p.view = "Time"
+	if got := RenderFrame(s, u, 100, 24).Lines[0]; strings.Contains(got, "1369h48m") {
+		t.Fatal(got)
+	}
+	p.view = "Overview"
+	u.Viewer.Rows[1].Elapsed.Known = false
+	if got := RenderFrame(s, u, 100, 24).Lines[0]; got != analysisQuestion("Overview", false) {
+		t.Fatal(got)
+	}
+}
+
+func TestOverviewClockTicksOnlyWhileSessionAgeVisible(t *testing.T) {
+	s, u := idleSnapshot(), plainUI()
+	u.Now = time.Unix(1800000000, 0)
+	parent := &viewer.Row{ID: s.ID, Runtime: viewer.RuntimeRunning, Elapsed: viewer.Duration{Known: true}}
+	u.Parent = parent
+	p := &analysisScreen{view: "Overview"}
+	u.analysis = p
+	check := func(want time.Time) {
+		t.Helper()
+		if got := nextRender(s, u, ViewChat); !got.Equal(want) {
+			t.Fatalf("next %v, want %v", got, want)
+		}
+	}
+	parent.CreatedAt = u.Now.Add(-42 * time.Second)
+	check(u.Now.Add(time.Second))
+	parent.CreatedAt = u.Now.Add(-1369*time.Hour - 47*time.Minute - 23*time.Second)
+	check(u.Now.Add(37 * time.Second))
+	p.picker = &Picker{}
+	check(time.Time{})
+	p.picker = nil
+	p.view = "Time"
+	check(time.Time{})
+	p.view = "Overview"
+	parent.Finish = &viewer.Finish{RecordedAt: u.Now}
+	check(time.Time{})
+	parent.Finish = nil
+	parent.Elapsed.Known = false
+	check(time.Time{})
+	u.analysis = nil
+	parent.Elapsed.Known = true
+	u.Viewer.Rows = []viewer.Row{*parent}
+	check(time.Time{})
 }

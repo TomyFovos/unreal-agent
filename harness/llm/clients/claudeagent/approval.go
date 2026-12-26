@@ -69,12 +69,29 @@ func (a *approver) decide(ctx context.Context, toolName string, input jsontext.V
 	defer a.mu.Unlock()
 	// The controller always answers, including when ctx ends, so the permit is
 	// never left unreleased.
-	permit := <-controller.Request(ctx, permission.Request{ID: id, Tool: name, Scope: scope, Privileged: !readOnly, ReadOnlyCommand: readOnly})
+	request := permission.Request{ID: id, Tool: name, Scope: scope, Privileged: !readOnly, ReadOnlyCommand: readOnly}
+	request.RememberKey = fileRememberKey(toolName, input, scope)
+	permit := <-controller.Request(ctx, request)
 	permit.Release()
 	if permit.Denial == nil {
 		return true, ""
 	}
 	return false, denialMessage(permit.Decision.State)
+}
+
+// Only the single-file tools provide an unambiguous action and target.
+// The command preview lacks the actual shell, cwd and environment. Do not
+// extend a one-time answer to Bash, PowerShell, MultiEdit or custom tools.
+func fileRememberKey(toolName string, input jsontext.Value, scope string) string {
+	if toolName != "Write" && toolName != "Edit" {
+		return ""
+	}
+	var f fields
+	if json.Unmarshal(input, &f) != nil || f.NotebookPath != "" || f.Path != "" || f.Command != "" ||
+		scope != "Claude Code "+toolName+": "+f.FilePath {
+		return ""
+	}
+	return permission.FileRememberKey("claude-code", strings.ToLower(toolName), f.FilePath)
 }
 
 // gate answers PreToolUse before Claude Code applies its own permission rules.

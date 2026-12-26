@@ -21,17 +21,39 @@ func (p *analysisPainter) contextView(r analysis.Report, c analysis.ContextSigna
 	if r.Tree != nil && r.Tree.ContextMeasurements != nil {
 		measurements = r.Tree.ContextMeasurements
 	}
-	p.contextPolicies(measurements)
-	p.section("Request input · tokens · W rebuild threshold", "リクエスト入力 · トークン · W 再構築しきい値")
+	d := r.Dashboard
+	if d == nil {
+		d = &analysis.Dashboard{}
+	}
+	first, steady := c.First, c.Steady
+	for _, v := range d.Contexts {
+		first.Add(v.Signal.First)
+		steady.Add(v.Signal.Steady)
+	}
+	idx := p.focus(len(d.Contexts) + 1)
+	selected := p.tr("Main", "メイン")
+	if idx > 0 {
+		x := d.Contexts[idx-1]
+		selected = fmt.Sprintf(p.tr("Child #%d", "子 #%d"), idx)
+		for _, row := range d.Children {
+			if row.ID == x.ID {
+				selected += "  " + analysisChildTitle(row)
+				break
+			}
+		}
+		c = x.Signal
+	}
+	p.note(fmt.Sprintf(p.tr("%s · %d rebuilds", "%s · 再構築%d回"), selected, len(c.Boundaries)), strong)
+	p.section("Request input · tokens", "リクエストごとの入力トークン数")
 	markers := make([]time.Time, 0, len(c.Boundaries))
 	for _, b := range c.Boundaries {
 		markers = append(markers, b.At)
 	}
-	p.chart(graph{height: 5, format: tokensText, limit: c.Threshold, markers: markers, includeMarkers: true,
+	p.chart(graph{height: 5, format: tokensText, markers: markers, includeMarkers: true,
 		series: []chartSeries{{points: datedSamples(c.Requests), st: youStyle, mark: '#'}}})
-	p.add("W "+metricText(c.Threshold, tokensText)+"  "+p.theme.symbol("┬", "+")+" "+p.tr("boundary", "再構築境界"), meta)
+	p.add(p.theme.symbol("┬", "+")+" "+p.tr("boundary", "再構築境界"), meta)
 	p.blank()
-	p.section("Boundary causes · share of rebuilds", "再構築の原因 · 境界全体に占める割合")
+	p.section("Rebuild causes · multiple possible", "再構築の理由（複数あり）")
 	causes := make(map[string]int)
 	for _, b := range c.Boundaries {
 		for i, cause := range b.Causes {
@@ -41,22 +63,47 @@ func (p *analysisPainter) contextView(r analysis.Report, c analysis.ContextSigna
 		}
 	}
 	for _, cause := range slices.Sorted(maps.Keys(causes)) {
-		n := causes[cause]
-		suffix := fmt.Sprintf("%d / %d", n, len(c.Boundaries))
-		p.barRow(cause, 20, suffix, normal, float64(len(c.Boundaries)), barPart{float64(n), "█", "#", liveStyle})
+		label := cause
+		if p.ja {
+			switch cause {
+			case "threshold":
+				label = "しきい値到達"
+			case "mid_turn":
+				label = "応答途中"
+			case "admission":
+				label = "入力受け入れ時"
+			case "header_change":
+				label = "ヘッダーの変更"
+			case "provider_overflow":
+				label = "接続先の上限超過"
+			}
+		}
+		p.note(fmt.Sprintf(p.tr("%s  %d / %d", "%s  %d回（全%d回）"), label, causes[cause], len(c.Boundaries)), normal)
 	}
 	if len(causes) == 0 {
 		p.add(absentMeasure, meta)
 	}
 	p.blank()
-	p.section("Cache read share · first after boundary vs steady", "キャッシュ読取率 · 境界直後と定常時")
-	p.cacheGauge(p.tr("First", "直後"), 10, c.FirstRead)
-	p.cacheGauge(p.tr("Steady", "定常"), 10, c.SteadyRead)
-	p.section("Latest window · recorded L1 + L2 tokens", "最新ウィンドウ · 記録済みの L1 + L2 トークン")
+	p.section("Cache read share · first after boundary vs steady", "キャッシュ読取率　再構築後の初回とそれ以外")
+	show := func(label string, a, b analysis.CacheTotals, x, y, u, v analysis.Metric) {
+		p.note(label, strong)
+		p.cacheGauge(p.tr("First", "初回"), 10, x)
+		p.cacheGauge(p.tr("Steady", "その他"), 10, y)
+		p.note(fmt.Sprintf(p.tr("Measured %d / %d · writes %s / %s", "読取率の計測件数 %d・%d  書込 %s・%s"), a.Count, b.Count, metricText(u, tokensText), metricText(v, tokensText)), meta)
+	}
+	show(selected, c.First, c.Steady, c.FirstRead, c.SteadyRead, c.FirstWrites, c.OtherWrites)
+	if len(d.Contexts) > 0 {
+		show(p.tr("Team", "チーム全体"), first, steady, first.Rate(), steady.Rate(), d.BoundaryWrites, d.OtherWrites)
+	}
+	p.section("Latest rebuild · estimated tokens", "直近の再構築で残した量（推定トークン数）")
 	total := c.L1.Value + c.L2.Value
-	suffix := "L1 " + metricText(c.L1, tokensText) + "  L2 " + metricText(c.L2, tokensText) + "  L3 " + absentMeasure
+	suffix := "L1 " + metricText(c.L1, tokensText) + "  L2 " + metricText(c.L2, tokensText)
 	p.barRow("", 0, suffix, meta, total, barPart{c.L1.Value, "█", "#", youStyle}, barPart{c.L2.Value, "▓", "=", liveStyle})
-	if r.ContextPackage != nil && r.ContextPackage.Excluded > 0 {
+	if p.options.detail {
+		p.note(p.tr("Rebuild threshold W ", "再構築しきい値 W ")+metricText(c.Threshold, tokensText)+p.tr(" · increment after the first rebuild", "（2回目以降は前回からの増分）"), meta)
+		p.contextPolicies(measurements)
+	}
+	if idx == 0 && r.ContextPackage != nil && r.ContextPackage.Excluded > 0 {
 		d := r.ContextPackage
 		if d.CanonicalUnits > 0 {
 			p.add(fmt.Sprintf(p.tr("Security exclusions %d / %d", "セキュリティ除外 %d / %d"), d.Excluded, d.CanonicalUnits), warningStyle)
@@ -318,17 +365,24 @@ func (p *analysisPainter) childStatus(c analysis.ChildSignal) (state, result str
 	default:
 		state = knownLabel(c.State)
 	}
-	switch c.Result {
-	case "completed":
-		result = p.tr("Completed", "完了")
-	case "failed":
-		result = p.tr("Failed", "失敗")
-	case "canceled":
-		result = p.tr("Canceled", "取消")
-	default:
-		result = knownLabel(c.Result)
-	}
+	result = p.resultName(c.Result)
 	return
+}
+
+func (p *analysisPainter) resultName(key string) string {
+	switch key {
+	case "completed":
+		return p.tr("Completed", "完了")
+	case "failed", "error":
+		return p.tr("Failed", "失敗")
+	case "canceled":
+		return p.tr("Canceled", "取消")
+	case "running":
+		return p.tr("Running", "稼働中")
+	case "unknown":
+		return p.tr("Unknown", "不明")
+	}
+	return knownLabel(key)
 }
 
 func secondsText(v float64) string {
@@ -339,6 +393,8 @@ func secondsText(v float64) string {
 }
 
 type toolGroup struct {
+	calls, canceled                             int
+	durations                                   []float64
 	name                                        string
 	elapsed                                     analysis.Metric
 	failed, resolved, unfinished, unknownResult int
@@ -356,13 +412,18 @@ func (p *analysisPainter) tools(d *analysis.Dashboard, legacy []analysis.Tool) {
 	var slow []analysis.ToolSample
 	var total float64
 	for _, call := range d.Tools {
+		if call.ChildWait {
+			continue
+		}
 		group := totals[call.Name]
 		if group == nil {
 			group = &toolGroup{name: knownLabel(call.Name)}
 			totals[call.Name] = group
 		}
+		group.calls++
 		m := call.Duration()
 		if m.Known {
+			group.durations = append(group.durations, m.Value)
 			group.elapsed.Known = true
 			group.elapsed.Value += m.Value
 			total += m.Value
@@ -376,6 +437,8 @@ func (p *analysisPainter) tools(d *analysis.Dashboard, legacy []analysis.Tool) {
 			group.resolved++
 		case "completed":
 			group.resolved++
+		case "canceled":
+			group.canceled++
 		case "unknown":
 			group.unknownResult++
 		case "":
@@ -388,7 +451,7 @@ func (p *analysisPainter) tools(d *analysis.Dashboard, legacy []analysis.Tool) {
 			if tool.ElapsedPartial {
 				elapsed.Unknown++
 			}
-			totals[tool.Name] = &toolGroup{name: tool.Name, elapsed: elapsed, failed: tool.Failed, resolved: tool.Completed + tool.Failed, unfinished: tool.Unresolved}
+			totals[tool.Name] = &toolGroup{name: tool.Name, calls: tool.Calls, canceled: tool.Canceled, elapsed: elapsed, failed: tool.Failed, resolved: tool.Completed + tool.Failed, unfinished: tool.Unresolved}
 			total += elapsed.Value
 		}
 	}
@@ -405,6 +468,16 @@ func (p *analysisPainter) tools(d *analysis.Dashboard, legacy []analysis.Tool) {
 		share := ratioMetric(group.elapsed, analysis.Metric{Known: total > 0, Value: total})
 		p.barRow(group.name, label, metricText(group.elapsed, secondsText)+"  "+metricText(share, percentText), normal, total,
 			barPart{group.elapsed.Value, "█", "#", youStyle})
+		calls := absentMeasure
+		if group.calls > 0 {
+			calls = strconv.Itoa(group.calls)
+		}
+		info := fmt.Sprintf(p.tr("Calls %s  failed %d/%d  canceled %d", "呼出 %s回  失敗 %d/%d  取消 %d"), calls, group.failed, group.resolved, group.canceled)
+		if n := len(group.durations); n > 0 {
+			slices.Sort(group.durations)
+			info += p.tr("  median ", "  中央値 ") + secondsText((group.durations[(n-1)/2]+group.durations[n/2])/2) + p.tr("  max ", "  最長 ") + secondsText(group.durations[n-1])
+		}
+		p.note(info, meta)
 		rate := failureRate(group.failed, group.resolved)
 		rate.Unknown = group.unfinished + group.unknownResult
 		st := rateStyle(rate)
@@ -419,6 +492,9 @@ func (p *analysisPainter) tools(d *analysis.Dashboard, legacy []analysis.Tool) {
 	}
 	if len(groups) == 0 {
 		p.add(absentMeasure, meta)
+	}
+	if !p.options.detail {
+		return
 	}
 	p.blank()
 	p.section("Slowest calls · relative to the longest", "最も遅い呼出 · 最長の呼出との比較")
@@ -511,68 +587,45 @@ func (p *analysisPainter) failureBars(r analysis.Report, d *analysis.Dashboard, 
 }
 
 func (p *analysisPainter) errors(r analysis.Report, d *analysis.Dashboard, complete bool) {
-	p.failureBars(r, d, complete, true)
+	p.incidents(r, d)
+	if p.options.detail {
+		p.failureBars(r, d, complete, true)
+	}
 	p.blank()
-	p.section("Recent failures", "最近の失敗")
+	p.section("Recorded errors · recovery not inferred", "エラー記録（復旧の判定は別）")
 	events := slices.Clone(d.Failures)
 	slices.SortFunc(events, func(a, b analysis.Event) int {
 		return cmp.Or(b.At.Compare(a.At), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 	})
-	if len(events) == 0 {
-		p.add(absentMeasure, meta)
-	}
+	shown := 0
 	for _, e := range events {
-		p.add(analysisTime(e.At, r.At)+"  "+e.Kind+"  "+safeDiagnostic(knownLabel(e.Name)), failureStyle)
+		if e.Kind == "tool" && !p.options.detail {
+			continue
+		}
+		label := e.Kind
+		if p.ja {
+			switch e.Kind {
+			case "child", "child failure":
+				label = "子の失敗"
+			case "provider retry":
+				label = "接続先の再試行"
+			case "tool":
+				label = "ツール"
+			case "provider":
+				label = "接続先"
+			}
+		}
+		p.add(analysisTime(e.At, r.At)+"  "+label+"  "+safeDiagnostic(knownLabel(e.Name)), failureStyle)
+		shown++
 	}
-}
-
-func (p *analysisPainter) turns(r analysis.Report) {
-	p.section("Largest input first", "入力の多い順")
-	p.add(p.tr("R cached input  U other input  O output · relative to largest turn", "R キャッシュ読取  U その他の入力  O 出力 · 最大ターン比"), meta)
-	type measuredTurn struct {
-		analysis.Turn
-		mix analysis.TokenMix
-	}
-	turns := make([]measuredTurn, 0, len(r.Turns))
-	var scale float64
-	for _, turn := range r.Turns {
-		var mix analysis.TokenMix
-		mix.Add(turn.Usage)
-		scale = max(scale, mix.Input.Value+mix.Output.Value)
-		turns = append(turns, measuredTurn{turn, mix})
-	}
-	if len(r.Turns) == 0 {
+	if shown == 0 {
 		p.add(absentMeasure, meta)
-	}
-	slices.SortStableFunc(turns, func(a, b measuredTurn) int { return compareUsage(a.mix.Input, b.mix.Input) })
-	for _, turn := range turns {
-		m := turn.mix
-		other := analysis.Metric{}
-		if m.Input.Known && m.Read.Known && m.Input.Value >= m.Read.Value {
-			other = analysis.Metric{Known: true, Value: m.Input.Value - m.Read.Value}
-		}
-		model := turn.ObservedModel
-		if model == "" && turn.Selection != nil {
-			model = turn.Selection.Name
-		}
-		suffix := "R " + metricText(m.Read, tokensText) + "  U " + metricText(other, tokensText) + "  O " + metricText(m.Output, tokensText)
-		label := fmt.Sprintf("#%d", turn.Number)
-		if p.width >= 65 && model != "" {
-			label += " " + model
-		}
-		p.barRow(label, max(min(25, p.width/3), uniseg.StringWidth(label)+1), suffix, meta, scale, barPart{m.Read.Value, "█", "#", successStyle},
-			barPart{other.Value, "▒", "=", youStyle}, barPart{m.Output.Value, "░", "-", liveStyle})
 	}
 }
 
 func (p *analysisPainter) timeView(r analysis.Report, d *analysis.Dashboard, complete bool) {
-	start, end := d.Wall.Start, d.Wall.End
-	if end.IsZero() {
-		end = d.Wall.LastRecord
-	}
-	if d.State == "running" || d.State == "usage_limit_wait" {
-		end = r.At
-	}
+	start, end, index := analysisRange(r, d, p.options.focus)
+	rangeName := []string{p.tr("Session", "全体"), p.tr("Last hour", "直近1時間"), p.tr("Last day", "直近24時間"), p.tr("Since last input", "直近の入力以降")}[index]
 	spans := d.Wall.Partition(end, complete)
 	if len(spans) == 0 {
 		p.add(absentMeasure, meta)
@@ -588,13 +641,27 @@ func (p *analysisPainter) timeView(r analysis.Report, d *analysis.Dashboard, com
 	stack := func(times [analysis.TimeKinds]time.Duration) []barPart {
 		values := parts
 		for i, t := range times {
+			if p.options.hideIdle && i == int(analysis.TimeIdle) {
+				continue
+			}
 			values[i].value = t.Seconds()
 		}
 		return values[:]
 	}
 	total := end.Sub(start).Seconds()
-	p.barRow(p.tr("Session", "全体"), 12, secondsText(total)+"  100%", normal, total, stack(totals)...)
+	if p.options.hideIdle {
+		total -= totals[analysis.TimeIdle].Seconds()
+		p.add(p.tr("Excluding idle time", "休止時間を除外"), meta)
+	}
+	if total <= 0 {
+		p.add(absentMeasure, meta)
+		return
+	}
+	p.barRow(rangeName, 14, secondsText(total)+"  100%", normal, total, stack(totals)...)
 	for i, part := range parts {
+		if p.options.hideIdle && i == int(analysis.TimeIdle) {
+			continue
+		}
 		share := absentMeasure
 		if totals[i] > 0 {
 			share = secondsText(totals[i].Seconds()) + "  " + percentText(100*totals[i].Seconds()/total)
@@ -602,6 +669,7 @@ func (p *analysisPainter) timeView(r analysis.Report, d *analysis.Dashboard, com
 		p.add(p.theme.symbol(part.mark, part.ascii)+" "+labels[i]+"  "+share, part.st)
 	}
 	p.blank()
+	p.timeBreakdown(r, d, start, end, spans)
 	p.section("Per hour · identical consecutive hours grouped", "時間別 · 同じ内訳の連続時間はまとめて表示")
 	for at, cursor := end.Add(-time.Nanosecond).Truncate(time.Hour), len(spans)-1; at.Add(time.Hour).After(start); {
 		through := at.Add(time.Hour)
@@ -620,7 +688,17 @@ func (p *analysisPainter) timeView(r analysis.Report, d *analysis.Dashboard, com
 				from--
 			}
 		}
-		times := analysis.SpanTotals(spans[from:cursor+1], at, through)
+		lo, hi := at, through
+		if lo.Before(start) {
+			lo = start
+		}
+		if hi.After(end) {
+			hi = end
+		}
+		if first.Before(start.Truncate(time.Hour)) {
+			first = start.Truncate(time.Hour)
+		}
+		times := analysis.SpanTotals(spans[from:cursor+1], lo, hi)
 		values := stack(times)
 		label := displayTime(at, "01/02 15:04")
 		suffix := secondsText(partsTotal(values)) + " / 1h"
@@ -631,4 +709,39 @@ func (p *analysisPainter) timeView(r analysis.Report, d *analysis.Dashboard, com
 		p.barRow(label, uniseg.StringWidth(label)+2, suffix, normal, time.Hour.Seconds(), values...)
 		at, cursor = first.Add(-time.Hour), from
 	}
+}
+
+func analysisRange(r analysis.Report, d *analysis.Dashboard, focus int) (time.Time, time.Time, int) {
+	start, end := d.Wall.Start, d.Wall.End
+	if end.IsZero() {
+		end = d.Wall.LastRecord
+	}
+	if d.State == "running" || d.State == "usage_limit_wait" {
+		end = r.At
+	}
+	index := (focus%4 + 4) % 4
+	switch index {
+	case 1:
+		start = end.Add(-time.Hour)
+		if start.Before(d.Wall.Start) {
+			start = d.Wall.Start
+		}
+	case 2:
+		start = end.Add(-24 * time.Hour)
+		if start.Before(d.Wall.Start) {
+			start = d.Wall.Start
+		}
+	case 3:
+		index = 0
+		if r.Tree != nil && r.Tree.Work != nil && len(d.Actors) > 0 {
+			for _, req := range r.Tree.Work.Requests {
+				if req.Session == d.Actors[0].Ref && !req.At.After(end) && req.At.After(start) {
+					index = 3
+					start = req.At
+				}
+			}
+		}
+	}
+
+	return start, end, index
 }

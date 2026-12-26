@@ -57,23 +57,23 @@ func watchSpend(ctx context.Context, load func(context.Context) ([]ledgerusage.S
 func (u UIState) spendNotice() string {
 	switch u.spendStatus {
 	case spendLoading:
-		return u.Theme.symbol("課金額を集計中…", "Loading charges...")
+		return u.Theme.symbol("料金を集計中…", "Loading charges...")
 	case spendUnavailable:
 		if !slices.ContainsFunc(u.Spend, func(row ledgerusage.Spend) bool { return row.Today != nil }) {
-			return u.Theme.symbol("課金額を取得できません", "Charges unavailable")
+			return u.Theme.symbol("料金を取得できません", "Charges unavailable")
 		}
 		format := "15:04:05"
 		if !sameDisplayDate(u.spendUpdatedAt, u.Now) {
 			format = "01/02 15:04:05"
 		}
-		return u.Theme.symbol("課金額を更新できません。前回の値", "Charge update failed. Previous values") + " (" + displayTime(u.spendUpdatedAt, format) + ")"
+		return u.Theme.symbol("料金を更新できません。前回の値", "Charge update failed. Previous values") + " (" + displayTime(u.spendUpdatedAt, format) + ")"
 	}
 	return ""
 }
 
 func spendLine(row ledgerusage.Spend, theme Theme, day string) line {
 	if row.Today == nil {
-		return nil
+		return textLine(analysis.SubscriptionProviderName(ledgerusage.Label(row.Provider))+" "+theme.symbol("料金不明", "charge unknown"), meta)
 	}
 	rate := theme.symbol("—", "-")
 	if row.Hourly != nil {

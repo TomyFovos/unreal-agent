@@ -229,7 +229,7 @@ func (d connectionDirectory) FetchModels(ctx context.Context, p provider.Compati
 		// The network wait must not hold the key lock. Recheck the binding
 		// before publishing results if the account changed during the fetch.
 		err = withModelKey(ctx, store, registered.Auth, func(r credential.Record) error {
-			if r.Metadata.Revision != revision {
+			if r.Metadata.Revision != revision || r.Material.Token.Reveal() != key.Reveal() {
 				return errors.New("API キーが変更されました。もう一度更新してください")
 			}
 			return d.writeModels(localModels{Provider: registered.Provider, Kind: listingFile, IDs: ids, FetchedAt: c.FetchedAt.UTC(), KeyRevision: revision})

@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	BashName      = "Bash"
-	ViewImageName = "ViewImage"
-	SkillUseName  = "SkillUse"
+	BashName             = "Bash"
+	ViewImageName        = "ViewImage"
+	SkillUseName         = "SkillUse"
+	WithdrawApprovalName = "WithdrawApproval"
 	// ClaudeCodeName records a call Claude Code ran itself (U21). Unreal keeps
 	// its reported result as a receipt and never executes the call.
 	ClaudeCodeName = "claude_code"
@@ -78,12 +79,13 @@ func NewRegistry(configured StaticTranslators, enabled ...string) Registry {
 		configured.AntigravityCLI = unavailableTranslator{name: AntigravityCLIName}
 	}
 	current.staticTranslators = map[string]Translator{
-		BashName:           configured.Bash,
-		ViewImageName:      configured.ViewImage,
-		SkillUseName:       &skillUseTranslator{registry: current},
-		ClaudeCodeName:     configured.ClaudeCode,
-		CopilotCLIName:     configured.CopilotCLI,
-		AntigravityCLIName: configured.AntigravityCLI,
+		BashName:             configured.Bash,
+		ViewImageName:        configured.ViewImage,
+		SkillUseName:         &skillUseTranslator{registry: current},
+		WithdrawApprovalName: withdrawApprovalTranslator{},
+		ClaudeCodeName:       configured.ClaudeCode,
+		CopilotCLIName:       configured.CopilotCLI,
+		AntigravityCLIName:   configured.AntigravityCLI,
 	}
 	for name, translator := range map[string]Translator{ASTGrepName: configured.ASTGrep, ASTEditName: configured.ASTEdit, ReadName: configured.Read, WriteName: configured.Write, EditName: configured.Edit, GrepName: configured.Grep, GlobName: configured.Glob} {
 		if translator == nil {

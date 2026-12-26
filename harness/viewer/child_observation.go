@@ -129,6 +129,7 @@ func (c *indexedChild) visible(id session.ID, owner *host.Session, path []sessio
 			e := childDisplayEdge{Handle: op.ID, Status: c.p.childStatus(op.ID, op.Status), Child: edge.child}
 			if a, ok := c.p.attempts[op.ID]; ok {
 				e.Attempt, e.Rework, e.Child.Launch = a.id, a.rework, a.launch
+				e.Child.ParentApprovalPending = a.approval
 			}
 			if edge.err != nil {
 				e.Error = edge.err.Error()
@@ -155,7 +156,7 @@ func (m *Model) setChildDisplay(id session.ID, d *childDisplay) bool {
 			err = fmt.Errorf("%s", e.Error)
 		}
 		if e.Rework > 0 {
-			p.rememberAttempt(Child{handle: e.Handle, rework: e.Rework, Launch: e.Child.Launch}, e.Attempt)
+			p.rememberAttempt(Child{handle: e.Handle, rework: e.Rework, Launch: e.Child.Launch, ParentApprovalPending: e.Child.ParentApprovalPending}, e.Attempt)
 		}
 		p.children[e.Handle] = decodedChild{e.Child, e.Child.ID != "", err}
 		p.operations[e.Handle] = operation.Operation{ID: e.Handle, Status: e.Status}

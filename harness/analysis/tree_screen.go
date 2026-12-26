@@ -21,6 +21,28 @@ func (d TreeData) Screen(view viewer.AnalysisView) TreeData {
 		dash = *r.Dashboard
 	}
 	var projection Dashboard
+	if r.Tree != nil && r.Tree.Work != nil && !view.Raw {
+		w := r.Tree.Work
+		switch view.View {
+		case "Agents", "Errors":
+			screen.Tree.Work = &WorkLinks{Attempts: w.Attempts, Judgments: w.Judgments, Decisions: w.Decisions}
+		case "Time":
+			screen.Tree.Work = &WorkLinks{Attempts: w.Attempts, Requests: w.Requests, Delays: w.Delays}
+		case "Tools":
+			screen.Tree.Work = &WorkLinks{Attempts: w.Attempts}
+		}
+	}
+	switch view.View {
+	case "Usage", "Agents", "Errors":
+		projection.Actors = dash.Actors
+	case "Tools", "Time":
+		if !view.Raw {
+			projection.Actors = slices.Clone(dash.Actors)
+			for i := range projection.Actors {
+				projection.Actors[i].Calls = nil
+			}
+		}
+	}
 	switch view.View {
 	case "Overview":
 		screen.CreatedAt, screen.UsageRetryAt = r.CreatedAt, r.UsageRetryAt
@@ -30,14 +52,14 @@ func (d TreeData) Screen(view viewer.AnalysisView) TreeData {
 		}
 		projection.State, projection.Approval = dash.State, dash.Approval
 		projection.Usage = screenUsage(dash.Usage, view.View)
-		screenFailures(&projection, dash, r.At, true)
+		for _, c := range dash.Children {
+			if c.State == "running" || c.Result == "failed" && (c.End.IsZero() || !c.End.Before(r.At.Add(-time.Hour))) {
+				projection.Children = append(projection.Children, ChildSignal{Title: c.Title, State: c.State, Result: c.Result, End: c.End, ModelKey: c.ModelKey})
+			}
+		}
 	case "Usage":
 		screen.CreatedAt, screen.RoleUsage = r.CreatedAt, r.RoleUsage
 		projection.Usage = screenUsage(dash.Usage, view.View)
-		projection.BoundaryWrites, projection.OtherWrites = dash.BoundaryWrites, dash.OtherWrites
-		for _, c := range dash.Children {
-			projection.Children = append(projection.Children, ChildSignal{ID: c.ID, Title: c.Title, ModelKey: ModelKey{Model: c.Model}})
-		}
 	case SubscriptionUsageView, "Context":
 		measurements := screenContext(contextMeasurements(r), view.View == SubscriptionUsageView)
 		if screen.Tree != nil {
@@ -49,24 +71,22 @@ func (d TreeData) Screen(view viewer.AnalysisView) TreeData {
 			screen.SubscriptionUsage = r.SubscriptionUsage
 		} else {
 			projection.Context = dash.Context
-			projection.Context.FirstWrites, projection.Context.OtherWrites = Metric{}, Metric{}
+			projection.Contexts = dash.Contexts
+			projection.BoundaryWrites, projection.OtherWrites = dash.BoundaryWrites, dash.OtherWrites
+			for _, c := range dash.Children {
+				projection.Children = append(projection.Children, ChildSignal{ID: c.ID, Title: c.Title})
+			}
 			screen.ContextPackage = r.ContextPackage
 		}
 	case "Agents":
 		projection.Usage = screenUsage(dash.Usage, view.View)
-		for _, c := range dash.Children {
-			c.Provider = ""
-			projection.Children = append(projection.Children, c)
-		}
+		projection.Children = dash.Children
 	case "Tools":
-		for _, t := range dash.Tools {
-			t.ChildWait = false // the Tools sheet doesn't classify wall-clock time
-			projection.Tools = append(projection.Tools, t)
-		}
+		projection.Tools = dash.Tools
 		if len(dash.Tools) == 0 {
 			for _, t := range r.ByTool {
 				screen.ByTool = append(screen.ByTool, Tool{Name: t.Name, Counts: Counts{Elapsed: t.Elapsed,
-					ElapsedPartial: t.ElapsedPartial, Completed: t.Completed, Failed: t.Failed, Unresolved: t.Unresolved}})
+					ElapsedPartial: t.ElapsedPartial, Calls: t.Calls, Canceled: t.Canceled, Completed: t.Completed, Failed: t.Failed, Unresolved: t.Unresolved}})
 			}
 		}
 	case "Time":
@@ -75,15 +95,18 @@ func (d TreeData) Screen(view viewer.AnalysisView) TreeData {
 		} else {
 			screen.UsageRetryAt = r.UsageRetryAt
 			projection.Wall, projection.State = dash.Wall, dash.State
+			projection.ChildSpans = dash.ChildSpans
 		}
 	case "Errors":
-		screenFailures(&projection, dash, r.At, false)
+		screenFailures(&projection, dash, r.At)
+		projection.Children = dash.Children
 	case "Layers":
 		r.Tree = r.orchestrationTree()
 		if r.Tree != nil && screen.Tree == nil {
 			screen.Tree = &TreeReport{Partial: r.Tree.Partial}
 		}
 		if r.Tree != nil && r.Tree.Orchestration != nil {
+			projection.Team = TeamPeriods(r.Tree.Orchestration, r.Tree.Work)
 			a := *r.Tree.Orchestration
 			a.Actors = slices.Clone(a.Actors)
 			for i := range a.Actors {
@@ -96,6 +119,7 @@ func (d TreeData) Screen(view viewer.AnalysisView) TreeData {
 			screen.Tree.Work = r.Tree.Work
 		}
 	case "Turns":
+		projection.TurnInfo = dash.TurnInfo
 		for _, t := range r.Turns {
 			model := t.ObservedModel
 			if model == "" && t.Selection != nil {
@@ -127,7 +151,7 @@ func screenUsage(samples []UsageSample, view string) []UsageSample {
 	return out
 }
 
-func screenFailures(out *Dashboard, dash Dashboard, now time.Time, overview bool) {
+func screenFailures(out *Dashboard, dash Dashboard, now time.Time) {
 	recent := func(at time.Time) bool { return !at.IsZero() && !at.Before(now.Add(-time.Hour)) && !at.After(now) }
 	resolved := func(result string, at time.Time) bool {
 		return recent(at) && (result == "failed" || result == "completed")
@@ -137,32 +161,12 @@ func screenFailures(out *Dashboard, dash Dashboard, now time.Time, overview bool
 			out.Tools = append(out.Tools, ToolSample{End: t.End, Result: t.Result})
 		}
 	}
-	for _, c := range dash.Children {
-		active := overview && (c.State == "" || c.State == "running")
-		if active || resolved(c.Result, c.End) {
-			child := ChildSignal{End: c.End, Result: c.Result}
-			if overview {
-				child.State, child.Model = c.State, c.Model
-			}
-			out.Children = append(out.Children, child)
-		}
-	}
 	for _, at := range dash.ProviderOK {
 		if recent(at) {
 			out.ProviderOK = append(out.ProviderOK, at)
 		}
 	}
-	for _, e := range dash.Failures {
-		if overview {
-			switch e.Kind {
-			case "tool", "child", "child failure", "provider", "provider retry":
-				e.Name = ""
-			default:
-				continue
-			}
-		}
-		out.Failures = append(out.Failures, e)
-	}
+	out.Failures = slices.Clone(dash.Failures)
 }
 
 func screenTokens(u viewer.Usage, writes bool) viewer.Usage {

@@ -296,12 +296,76 @@ func TestWorkCardsModelEffortBeforeElapsedAndTitleTruncation(t *testing.T) {
 		frame := RenderFrame(s, u, 160, 40)
 		found := false
 		for _, row := range frame.Lines {
-			if strings.Contains(row, "[A]") && strings.Contains(row, "gpt-fixture·medium 12m") {
+			if strings.Contains(row, "gpt-fixture") && !strings.Contains(row, "12m") && !strings.Contains(row, "[A]") {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("view %s lacks the child's model before elapsed: %s", view, frameText(frame))
+			t.Fatalf("view %s lacks model or leaks ID/elapsed: %s", view, frameText(frame))
+		}
+	}
+}
+
+func TestWorkCardNamespacedModelKeepsTaskAndTime(t *testing.T) {
+	const id = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+	const name = "deepseek-v4p1-flash-1214"
+	s, u := orchestrationFixture()
+	row := &u.Viewer.Rows[1]
+	row.Label, row.Depth = "移行テストと検証", 2
+	row.Selection = selectionRowProvider("compat-"+strings.Repeat("a", 32), id, "").Selection
+	row.Elapsed = viewer.Duration{Known: true, Value: 12 * time.Minute}
+	card := newWorkCardIndex(s, u.Viewer, u.Now).cards[1]
+	card.mark = "BCX"
+	for _, tc := range []struct {
+		width int
+		model string
+	}{
+		{60, name},
+		{100, id},
+	} {
+		rows := workCardRows(card, tc.width, Theme{Plain: true}, false)
+		first := rows[0].plain()
+		if len(rows) != 2 || rows[0].width() != tc.width || !strings.Contains(first, "[BCX] "+row.Label) || !strings.HasSuffix(first, " "+tc.model+" 12m") {
+			t.Fatalf("width %d: %q", tc.width, first)
+		}
+		t.Log(first)
+	}
+	u.displayNames = map[string]string{id: "ds4.1"}
+	u.displayRouteMarks = map[string]string{row.Selection.Provider: "[FW]"}
+	u.splitConfig = displayConfig{Version: 2, WorkPaneColumns: 60}
+	for _, view := range []ViewMode{ViewSplit, ViewOrchestration} {
+		u.View = view
+		got := frameText(RenderFrame(s, u, 200, 40))
+		if !strings.Contains(got, row.Label) || !strings.Contains(got, "[FW]ds4.1") || strings.Contains(got, "12m") || strings.Contains(got, "accounts/fireworks/") {
+			t.Fatalf("%s: missing task or alias: %s", view, got)
+		}
+	}
+	if row.Selection.Model != id {
+		t.Fatalf("selection changed to %q", row.Selection.Model)
+	}
+}
+
+func TestWorkCardLongModelKeepsBadgeTitleAndStatus(t *testing.T) {
+	c := workCard{mark: "BCX", title: "検証結果を比較して報告", depth: 1, model: "[FW]" + strings.Repeat("検証", 12) + "/Max 旧", elapsed: "12m", state: stateWorking}
+	for _, ascii := range []bool{false, true} {
+		theme := Theme{ASCII: ascii}
+		for _, state := range []visualState{stateWorking, stateFailed} {
+			c.state = state
+			status := c.elapsed
+			if state == stateFailed {
+				mark, word, _ := state.presentation(theme)
+				status = mark + " " + word
+			}
+			for w := 24; w <= 90; w++ {
+				rows := workCardRows(c, w, theme, true)
+				first := rows[0].plain()
+				if len(rows) != 2 || rows[0].width() != w || rows[1].width() != w || !strings.Contains(first, "[BCX] 検") || !strings.HasSuffix(first, " "+status) {
+					t.Fatalf("width %d: %q", w, first)
+				}
+				if w == 60 && (!strings.Contains(first, "[FW]") || !strings.Contains(first, theme.symbol("…", "~")) || !strings.HasSuffix(first, "/Max 旧 "+status)) {
+					t.Fatalf("long name should retain both ends: %q", first)
+				}
+			}
 		}
 	}
 }
@@ -350,12 +414,17 @@ func TestWorkCardsMainPulseJapanese(t *testing.T) {
 	}
 }
 
-func TestChildDockSingleLineBadgesStatesAndOverflow(t *testing.T) {
+func TestChildDockSingleLineCountsStatesAndOverflow(t *testing.T) {
 	s, u := idleSnapshot(), childUI(30)
+	if rows := childDock(s, u, makeLayout(45, 20), false); len(rows) != 0 {
+		t.Fatal("normal activity duplicated below the header", plainRows(rows))
+	}
+	s.WaitingForModel = true // foreground activity occupies the header
 	rows := childDock(s, u, makeLayout(45, 20), false)
-	if len(rows) != 1 || rows[0].plain() != "子  [A]▸ [B]▸ [C]▸ [D]▸ [E]▸ +25   作業中 30" || rows[0].width() > 44 {
+	if len(rows) != 1 || rows[0].plain() != "子  作業中 30" || rows[0].width() > 44 {
 		t.Fatal("one-line dock", plainRows(rows), rows[0].width())
 	}
+	s.WaitingForModel = false
 	u = childUI(4)
 	u.Viewer.Rows[1].ParentOperationStatus = operation.StatusAwaiting
 	u.Viewer.Rows[2].ParentOperationStatus = operation.StatusCanceling
@@ -364,21 +433,21 @@ func TestChildDockSingleLineBadgesStatesAndOverflow(t *testing.T) {
 	u.Viewer.Rows[4].NeedsResync = true
 	s.Permissions.Pending = []permission.Pending{{ID: "op-0"}}
 	rows = childDock(s, u, makeLayout(100, 24), false)
-	if got := rows[0].plain(); got != "子  [A]▸ [B]▸ [D]?   作業中 2  不明 1" {
+	if got := rows[0].plain(); got != "子  停止処理中 1  状態不明 1" {
 		t.Fatalf("typed states = %q", got)
 	}
 	u.Now = time.Unix(10000, 0)
 	u.Viewer.Rows[1].LastActivityAt = u.Now.Add(-5 * time.Minute)
 	u.Viewer.Rows[3].LastActivityAt = u.Now.Add(-time.Minute) // even a recent terminal failure leaves
 	rows = childDock(s, u, makeLayout(100, 24), false)
-	if !strings.Contains(rows[0].plain(), "[A]!") || rows[0][6].style.fg != stateStall {
+	if !strings.Contains(rows[0].plain(), "動きなし 1") || !slices.ContainsFunc(rows[0], func(g glyph) bool { return g.style.fg == stateStall }) {
 		t.Fatal("stalled dock state", plainRows(rows))
 	}
 	u.Viewer.Rows[4].NeedsResync = false
 	u.Viewer.Rows[4].ParentOperationStatus = operation.StatusCompleted
 	u.Viewer.Rows[4].Finish = &viewer.Finish{Status: "success"}
 	rows = childDock(s, u, makeLayout(100, 24), false)
-	if got := rows[0].plain(); strings.Contains(got, "[D]") || strings.Contains(got, "[C]") {
+	if got := rows[0].plain(); got != "子  停止処理中 1  動きなし 1" {
 		t.Fatalf("terminal child in the dock: %q", got)
 	}
 }

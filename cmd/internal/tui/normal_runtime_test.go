@@ -59,7 +59,7 @@ func TestNormalSingleProviderPickerSkipsProviderStageAndShowsBlockedBridge(t *te
 	catalog := modelcatalog.Catalog{Available: true, Authoritative: true, Models: []modelcatalog.Model{{ID: "alias", Name: "Claude model", Efforts: []llm.ReasoningEffort{"medium"}}}}
 	p := modelPicker(catalog, current, false)
 	p.capability(modelcatalog.Capabilities{ToolBridge: "blocked_by_policy"})
-	if !strings.Contains(p.Hint, "text-only") || !strings.Contains(p.Hint, "blocked_by_policy") || strings.Contains(p.Hint, "Unreal tool bridge") {
+	if p.Hint != "管理ポリシーによりツールは使用できません。" {
 		t.Fatal("canonical desired bridge overrode live blocked status")
 	}
 	keys := make(chan Key, 8)
@@ -90,7 +90,7 @@ func TestNormalSingleProviderPickerSkipsProviderStageAndShowsBlockedBridge(t *te
 	keys <- Key{Text: "/model"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Claude model") && strings.Contains(out.text(), "blocked_by_policy")
+		return strings.Contains(out.text(), "Claude model") && strings.Contains(out.text(), "管理ポリシーによりツールは使用できません。")
 	})
 	if strings.Contains(out.text(), "Provider\n") {
 		t.Fatal("sole provider added a provider stage")
@@ -142,16 +142,16 @@ func TestNormalMultiProviderPickerKeepsObservedBridgeStatusThroughEffortCancel(t
 	keys <- Key{Name: "up"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Claude model") && strings.Contains(out.text(), "blocked_by_policy")
+		return strings.Contains(out.text(), "Claude model") && strings.Contains(out.text(), "管理ポリシーによりツールは使用できません。")
 	})
-	if !strings.Contains(out.text(), "text-only; discovered catalog") {
+	if strings.Contains(out.text(), "blocked_by_policy") || strings.Contains(out.text(), "discovered catalog") {
 		t.Fatal("cross-provider picker lost effective text capability")
 	}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Reasoning effort") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "Effort") })
 	keys <- Key{Name: "escape"}
 	waitFor(t, func() bool {
-		return !strings.Contains(out.text(), "Reasoning effort") && strings.Contains(out.text(), "blocked_by_policy")
+		return !strings.Contains(out.text(), "Effort") && strings.Contains(out.text(), "管理ポリシーによりツールは使用できません。")
 	})
 	f.mu.Lock()
 	defer f.mu.Unlock()

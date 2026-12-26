@@ -109,6 +109,12 @@ func childStartProblem(q modelRequest, reply modelReply) string {
 		}
 		return prefix + role + " のモデルを確認してください。"
 	case "provider_unavailable", "unsupported_effort", "provider_required", "ambiguous_model":
+		if reply.Hint == omitChildEffort {
+			return prefix + "この接続では推論強度を指定できません。推論強度を省いて再試行してください。"
+		}
+		if reply.Hint == unregisteredChildProvider {
+			return prefix + "指定した接続IDは未登録です。/model で接続先を確認してください。"
+		}
 		if reply.Hint != "" {
 			return prefix + safe(reply.Hint)
 		}

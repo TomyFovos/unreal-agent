@@ -10,12 +10,15 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
 )
 
-// backgroundWork folds a contiguous run without changing canonical entries.
+// backgroundWork folds activity between user inputs without changing canonical entries.
 // Only model TurnIDs count as turns; receipts count once per displayed call.
 // Report marks identify child senders, rather than newly dispatched children.
 type backgroundWork struct {
 	skipThrough    sessionstore.Sequence
 	entries, tools int
+	label          string
+	disclosure     string // empty for page summaries that cannot be expanded
+	active         bool
 	turns          map[session.TurnID]bool
 	reports        map[session.ID]bool
 }
@@ -63,6 +66,13 @@ func (b *backgroundWork) addTools(e Entry, n int) {
 	}
 	b.entries++
 	b.tools += n
+	// Only name an operation we can identify without guessing from the
+	// command, assuming success or exposing command text.
+	if b.tools == 1 {
+		b.label = fileWorkLabel(e.Calls)
+	} else {
+		b.label = ""
+	}
 	if e.TurnID != "" {
 		b.turns[e.TurnID] = true
 	}
@@ -74,9 +84,15 @@ func (b backgroundWork) row(marks map[session.ID]string, width int, t Theme) lin
 
 func (b backgroundWork) rowWithMark(marks map[session.ID]string, width int, t Theme, active bool, now int64) line {
 	color := visualStyle(dimColor)
-	mark := t.symbol("┄", "-")
+	mark := b.disclosure
+	if mark == "" {
+		mark = t.symbol("┄", "-")
+	}
 	if active {
 		mark = t.spinner(now)
+	}
+	if b.label != "" && (len(b.reports) == 0 || b.tools == 0) {
+		return textLine(tail(mark+" "+b.label, width, t), color)
 	}
 	row := textLine(fmt.Sprintf("%s 裏の作業  %dターン · ツール%d回", mark, len(b.turns), b.tools), color)
 	var reports []string

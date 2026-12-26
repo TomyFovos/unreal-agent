@@ -87,6 +87,7 @@ func staticDefinitions() []Definition {
 				"required": []any{"name"},
 			},
 		}},
+		withdrawApprovalDefinition(),
 	}, append(nativeDefinitions(), astDefinitions()...)...)
 }
 

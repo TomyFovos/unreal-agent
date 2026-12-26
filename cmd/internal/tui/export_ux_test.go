@@ -61,24 +61,24 @@ func TestLiveExportLastPickerAndAllNoCanonicalMutationOrScrollReset(t *testing.T
 	keys <- Key{Text: "/export last"}
 	keys <- Key{Name: "enter"}
 	paths := exportFiles(t, dir, 1)
-	waitFor(t, func() bool { return strings.Contains(out.text(), "exported to") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "書き出しました") })
 	if exportBody(t, paths[0]) != text || !strings.Contains(out.text(), "scrollback:") {
 		t.Fatal("export last used clipped text or reset scroll")
 	}
 	// /export offers its choices first; the third picks a response.
 	keys <- Key{Text: "/export"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Export as Markdown") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "会話の書き出し") })
 	keys <- Key{Name: "down"}
 	keys <- Key{Name: "down"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Export response") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "応答一覧") })
 	keys <- Key{Name: "down"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "› Turn 1") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "› 第1回") })
 	keys <- Key{Name: "enter"}
 	paths = exportFiles(t, dir, 2)
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "exported to") && !strings.Contains(out.text(), "cancel waiting")
+		return strings.Contains(out.text(), "書き出しました") && !strings.Contains(out.text(), "待機を中止")
 	})
 	var selected bool
 	for _, path := range paths {
@@ -87,17 +87,21 @@ func TestLiveExportLastPickerAndAllNoCanonicalMutationOrScrollReset(t *testing.T
 	if !selected || !strings.Contains(out.text(), "scrollback:") {
 		t.Fatal("picker did not export correct canonical response or changed scroll")
 	}
-	// Esc closes the conversation picker without exporting or opening analysis.
+	// Esc returns to the export menu, then closes without writing a file.
 	// /export offers its choices first; the third picks a response.
 	keys <- Key{Text: "/export"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Export as Markdown") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "会話の書き出し") })
 	keys <- Key{Name: "down"}
 	keys <- Key{Name: "down"}
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Export response") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "応答一覧") })
 	keys <- Key{Name: "escape"}
-	waitFor(t, func() bool { return !strings.Contains(out.text(), "Export response") })
+	waitFor(t, func() bool {
+		return !strings.Contains(out.text(), "応答一覧") && strings.Contains(out.text(), "会話の書き出し") && strings.Contains(out.text(), "› 選択する...")
+	})
+	keys <- Key{Name: "escape"}
+	waitFor(t, func() bool { return !strings.Contains(out.text(), "会話の書き出し") })
 	if files, _ := os.ReadDir(dir); len(files) != 2 {
 		t.Fatal("Esc exported a response")
 	}
@@ -105,7 +109,7 @@ func TestLiveExportLastPickerAndAllNoCanonicalMutationOrScrollReset(t *testing.T
 	keys <- Key{Name: "enter"}
 	paths = exportFiles(t, dir, 3)
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "exported to") && !strings.Contains(out.text(), "cancel waiting")
+		return strings.Contains(out.text(), "書き出しました") && !strings.Contains(out.text(), "待機を中止")
 	})
 	var whole bool
 	for _, path := range paths {
@@ -172,16 +176,16 @@ func TestPastedExportRemovedCopyAndInvalidArguments(t *testing.T) {
 		t.Fatal("pasted export lost the canonical response")
 	}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "exported to") && !strings.Contains(out.text(), "cancel waiting")
+		return strings.Contains(out.text(), "書き出しました") && !strings.Contains(out.text(), "待機を中止")
 	})
 	keys <- Key{Text: "/clipboard last"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.inputs) == 1 })
 	// Unknown commands are normal messages. Observe completion rather
 	// than interpreting an earlier idle frame as acknowledgement of Submit.
-	waitFor(t, func() bool { return strings.Contains(out.text(), "cancel waiting") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "待機を中止") })
 	close(release)
-	waitFor(t, func() bool { return !strings.Contains(out.text(), "cancel waiting") })
+	waitFor(t, func() bool { return !strings.Contains(out.text(), "待機を中止") })
 	keys <- Key{Text: "/export turn 1"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool { return strings.Contains(out.text(), "usage: /export [last | all | pick]") })
@@ -236,26 +240,26 @@ func TestLiveExportPickerArrowScrollTabEscapeAndAnalysisSeparation(t *testing.T)
 			// /export offers its choices first; the third picks a response.
 			keys <- Key{Text: "/export"}
 			keys <- Key{Name: "enter"}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "Export as Markdown") })
+			waitFor(t, func() bool { return strings.Contains(out.text(), "会話の書き出し") })
 			keys <- Key{Name: "down"}
 			keys <- Key{Name: "down"}
 			keys <- Key{Name: "enter"}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "Export response") })
+			waitFor(t, func() bool { return strings.Contains(out.text(), "応答一覧") })
 			for i := 23; i >= 0; i-- {
 				keys <- Key{Name: "down"}
-				waitFor(t, func() bool { return strings.Contains(out.text(), fmt.Sprintf("* Turn %d ", i+1)) })
+				waitFor(t, func() bool { return strings.Contains(out.text(), fmt.Sprintf("* 第%d回 ", i+1)) })
 			}
-			if !strings.Contains(out.text(), "^ more") {
+			if !strings.Contains(out.text(), "^ 続き") {
 				t.Fatal("picker did not scroll to oldest response")
 			}
 			keys <- Key{Name: "up"}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "* Turn 2 ") })
+			waitFor(t, func() bool { return strings.Contains(out.text(), "* 第2回 ") })
 			keys <- Key{Name: "tab"}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "* Turn 1 ") })
+			waitFor(t, func() bool { return strings.Contains(out.text(), "* 第1回 ") })
 			keys <- Key{Name: "enter"}
 			paths := exportFiles(t, dir, 1)
 			waitFor(t, func() bool {
-				return strings.Contains(out.text(), "exported to") && !strings.Contains(out.text(), "cancel waiting")
+				return strings.Contains(out.text(), "書き出しました") && !strings.Contains(out.text(), "待機を中止")
 			})
 			if exportBody(t, paths[0]) != texts[0] {
 				t.Fatal("arrow/Tab selection exported wrong response")
@@ -268,13 +272,15 @@ func TestLiveExportPickerArrowScrollTabEscapeAndAnalysisSeparation(t *testing.T)
 				keys <- Key{Name: "down"}
 			}
 			keys <- Key{Name: "enter"}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "metadata/statistics") })
+			waitFor(t, func() bool {
+				return strings.Contains(out.text(), "Research JSON") && strings.Contains(out.text(), "Markdown")
+			})
 			if detailReads.Load() != 0 {
 				t.Fatal("opened detailed analysis before choosing a format")
 			}
 			keys <- Key{Name: "down"}
 			keys <- Key{Name: "enter"}
-			waitFor(t, func() bool { return strings.Contains(out.text(), "Analysis exported") })
+			waitFor(t, func() bool { return strings.Contains(out.text(), "分析データを書き出しました") })
 			if <-analysisExports != "Markdown" || detailReads.Load() != 1 {
 				t.Fatal("analysis export path changed")
 			}
@@ -332,7 +338,7 @@ func TestLiveExportReadsCanonicalTailBeyondSubscriptionCursor(t *testing.T) {
 	keys <- Key{Text: "/export all"}
 	keys <- Key{Name: "enter"}
 	paths := exportFiles(t, dir, 1)
-	waitFor(t, func() bool { return strings.Contains(out.text(), "exported to") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "書き出しました") })
 	body := exportBody(t, paths[0])
 	if !strings.Contains(body, "initial canonical response") || !strings.Contains(body, "canonical response unseen by transcript") || strings.Count(body, "### You\n") != 2 {
 		t.Fatal("export limited to subscription's loaded range")

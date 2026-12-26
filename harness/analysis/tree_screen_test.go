@@ -25,7 +25,7 @@ func TestAnalysisScreenWireOmitsUnselectedValues(t *testing.T) {
 		{viewer.AnalysisView{View: "Time", Raw: true}, []string{`"Timeline"`, `"Questions"`}, []string{`"Wall"`, `"Usage"`, `"Turns"`}},
 		{viewer.AnalysisView{View: "Time"}, []string{`"Wall"`}, []string{`"Timeline"`, `"Questions"`, `"Turns"`}},
 		{viewer.AnalysisView{View: "Turns"}, []string{`"Turns"`}, []string{`"Timeline"`, `"Wall"`, `"Tools"`}},
-		{viewer.AnalysisView{View: "Overview"}, []string{`"Usage"`, `"Tools"`}, []string{`"Timeline"`, `"Turns"`, `"Wall"`, `"Bash"`}},
+		{viewer.AnalysisView{View: "Overview"}, []string{`"Usage"`}, []string{`"Tools"`, `"Timeline"`, `"Turns"`, `"Wall"`, `"Bash"`}},
 		{viewer.AnalysisView{View: "Context"}, []string{`"ActivePolicies"`}, []string{`"Subscription"`, `"Timeline"`, `"Turns"`}},
 		{viewer.AnalysisView{View: SubscriptionUsageView}, []string{`"weekly"`}, []string{`"ActivePolicies"`, `"Timeline"`, `"Turns"`}},
 	} {

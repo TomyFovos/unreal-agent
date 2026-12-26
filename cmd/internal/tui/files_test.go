@@ -186,7 +186,7 @@ func TestFileCompletionPastePrivateModalBusyAndMissingWorkspace(t *testing.T) {
 	u := UIState{}
 	s := Snapshot{Connected: true, Generation: "g"}
 	f.sync(s, &u, &e)
-	if u.Picker == nil || u.Picker.Hint != "session workspace unavailable" {
+	if u.Picker == nil || u.Picker.Hint != "作業フォルダーを開けません。" {
 		t.Fatal("used process cwd")
 	}
 	if f.key(Key{Text: "text", Paste: true}, &u, &e, 80, 24) {
@@ -269,7 +269,7 @@ func TestFileCompletionWorkerDetachAndSearchDeadline(t *testing.T) {
 	}
 	f.startSearch()
 	f.apply(<-f.events)
-	if len(u.Picker.Options) != 0 || !strings.Contains(u.Picker.Hint, "search failed") {
+	if len(u.Picker.Options) != 0 || !strings.Contains(u.Picker.Hint, "ファイル名を検索できません") {
 		t.Fatal(u.Picker)
 	}
 
@@ -344,11 +344,11 @@ func TestFileComposerSelectionInsertsOnlyThenSeparateSubmit(t *testing.T) {
 			r := startFileUXRun(t, root)
 			r.keys <- Key{Text: "inspect\n@猫", Paste: true}
 			waitFor(t, func() bool {
-				return strings.Contains(r.visible(), "Enter/Tab insert path") && strings.Contains(r.out.rawText(), "docs/猫 👩🏽‍💻é.md")
+				return strings.Contains(r.visible(), "Tab でもパスを挿入できます") && strings.Contains(r.out.rawText(), "docs/猫 👩🏽‍💻é.md")
 			})
 			r.keys <- Key{Name: confirm}
 			waitFor(t, func() bool {
-				return strings.Contains(r.out.rawText(), `"docs/猫 👩🏽‍💻é.md"`) && !strings.Contains(r.visible(), "Enter/Tab insert path")
+				return strings.Contains(r.out.rawText(), `"docs/猫 👩🏽‍💻é.md"`) && !strings.Contains(r.visible(), "Tab でもパスを挿入できます")
 			})
 			r.fake.mu.Lock()
 			if len(r.fake.inputs) != 0 || len(r.fake.view.Operations) != 0 || len(r.fake.view.History.Items) != 1 {
@@ -377,9 +377,9 @@ func TestFileComposerSlashCommandPasteEscapeAndResizeSplit(t *testing.T) {
 	r := startFileUXRun(t, root)
 	r.keys <- Key{Text: "/view split"}
 	r.keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(r.visible(), "◆ メイン") })
+	waitFor(t, func() bool { return strings.Contains(r.visible(), "メイン") })
 	r.keys <- Key{Text: "/children start worker -- inspect\n@src/ma", Paste: true}
-	waitFor(t, func() bool { return strings.Contains(r.visible(), "Enter/Tab insert path") })
+	waitFor(t, func() bool { return strings.Contains(r.visible(), "Tab でもパスを挿入できます") })
 	r.keys <- Key{Name: "down"}
 	r.keys <- Key{Name: "up"}
 	r.keys <- Key{Name: "pageup"}
@@ -392,7 +392,7 @@ func TestFileComposerSlashCommandPasteEscapeAndResizeSplit(t *testing.T) {
 	})
 	r.keys <- Key{Name: "tab"}
 	waitFor(t, func() bool {
-		return strings.Contains(strings.Split(r.visible(), "\n")[12], "src/main.go") && !strings.Contains(r.visible(), "Enter/Tab insert path")
+		return strings.Contains(strings.Split(r.visible(), "\n")[12], "src/main.go") && !strings.Contains(r.visible(), "Tab でもパスを挿入できます")
 	})
 	if r.commands.Load() != 0 {
 		t.Fatal("confirm invoked /children")
@@ -405,13 +405,13 @@ func TestFileComposerSlashCommandPasteEscapeAndResizeSplit(t *testing.T) {
 	}
 	r.fake.mu.Unlock()
 	r.keys <- Key{Text: "@src"}
-	waitFor(t, func() bool { return strings.Contains(r.visible(), "Enter/Tab insert path") })
+	waitFor(t, func() bool { return strings.Contains(r.visible(), "Tab でもパスを挿入できます") })
 	r.keys <- Key{Name: "escape"}
-	waitFor(t, func() bool { return !strings.Contains(r.visible(), "Enter/Tab insert path") })
+	waitFor(t, func() bool { return !strings.Contains(r.visible(), "Tab でもパスを挿入できます") })
 	// Escape is stable until the mention/cursor changes, including on resize.
 	r.size.Store(160<<32 | 36)
-	waitFor(t, func() bool { return strings.HasPrefix(strings.Split(r.visible(), "\n")[33], "─") })
-	if strings.Contains(r.visible(), "Enter/Tab insert path") {
+	waitFor(t, func() bool { return strings.Contains(strings.Split(r.visible(), "\n")[34], "@src") })
+	if strings.Contains(r.visible(), "Tab でもパスを挿入できます") {
 		t.Fatal("resize reopened dismissed mention")
 	}
 }
@@ -420,7 +420,7 @@ func TestFilePickerResponsivePlainASCIIAndRightEdge(t *testing.T) {
 	for _, theme := range []Theme{{}, {NoColor: true}, {Plain: true}, {ASCII: true, Plain: true}} {
 		for _, size := range [][2]int{{1, 4}, {16, 8}, {44, 14}, {60, 20}, {80, 24}, {120, 30}, {180, 40}} {
 			s := idleSnapshot()
-			u := UIState{Theme: theme, Input: "read @猫", Cursor: len("read @猫"), Picker: &Picker{Kind: "file", Title: "Files", Hint: "Enter/Tab insert path; Esc close", Options: []string{"docs/猫 👩🏽‍💻é.md", strings.Repeat("long/", 80) + "main.go"}}}
+			u := UIState{Theme: theme, Input: "read @猫", Cursor: len("read @猫"), Picker: &Picker{Kind: "file", Title: "Files", Hint: "Tab でもパスを挿入できます; Esc close", Options: []string{"docs/猫 👩🏽‍💻é.md", strings.Repeat("long/", 80) + "main.go"}}}
 			for _, view := range []ViewMode{ViewChat, ViewSplit, ViewOrchestration} {
 				u.View = view
 				f := RenderFrame(s, u, size[0], size[1])

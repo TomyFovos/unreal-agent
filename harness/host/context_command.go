@@ -427,6 +427,26 @@ func (s *Session) answerContextQuestion(ctx context.Context, callID string, note
 	if !ok {
 		return result, fmt.Errorf("open question %q not found", note.ID)
 	}
+	// Only public questions have an ordered exchange with the user.
+	// StateQuestion notes may refer to earlier evidence retrospectively.
+	if q := s.openQuestion(note.ID); q != nil {
+		if q.pending != "" {
+			return result, ErrConflict
+		}
+		// The source was validated as a user message by noteSource. A
+		// targeted answer cannot also settle an unrelated public question.
+		addr, _ := note.Source.Address()
+		source, err := s.committedInput(ctx, sessionstore.Sequence(addr.Sequence))
+		if err != nil {
+			return result, err
+		}
+		if source.Kind != inbox.InputExternal || source.AnswerTo != "" && source.AnswerTo != note.ID {
+			return result, ErrConflict
+		}
+		if original, err := question.Locator.Address(); err == nil && original.Session == addr.Session && original.Sequence >= addr.Sequence {
+			return result, ErrConflict
+		}
+	}
 	question.Status, question.Answer = contextstate.QuestionAnswered, note.Source
 	return s.recordContextNoteLocked(ctx, callID, note.ID, contextstate.QuestionChanged, question)
 }

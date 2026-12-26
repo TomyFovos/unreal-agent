@@ -26,7 +26,7 @@ type terminalTitle struct {
 // windowTitle counts the main agent and every working child or grandchild,
 // the working children the header and the child dock count.
 func windowTitle(s Snapshot, u UIState) string {
-	return "[" + strconv.Itoa(1+workingChildren(s, u)) + "]" + strings.Join(strings.Fields(SafeText(string(s.ID))), " ")
+	return "[" + strconv.Itoa(1+countChildren(s, u, true)) + "]" + strings.Join(strings.Fields(SafeText(string(s.ID))), " ")
 }
 
 func (t *terminalTitle) update(w io.Writer, s Snapshot, u UIState) error {

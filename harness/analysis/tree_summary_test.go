@@ -34,6 +34,7 @@ import (
 // increment summaryVersion and add its row; keep the earlier rows. Replace
 // the current row only when this test's fixture itself changed.
 var summaryVersions = map[int]struct{ types, summaries string }{
+	9: {"910f87b751820156f12220ede89b806cbd7e0372aa5de42f96aaae6505b9b9d0", "8f77e256ccfb4e7c4074156fb42d813f11ae9acb7a8e1596af811da77f78c502"},
 	8: {"7d162ccffa1c0d988adb5e5ae6f42cbbd37d7587e7c88498eeeab692a32a9b3f", "4c50a825b46f19aee6160f09735897fc0c28decf9a691f39b6b9d289a2fcbd9d"},
 	7: {"48c6da63f9804bdf8b73ac7a8c5c2968837a298e8fd395735ac57579a26e6f4b", "7f2d07cd11a5f197957664eb2fcc6e0c96520db897f15a84bee58ef22e50f06f"},
 	6: {"8642f5e7cbbf9484080f54912ce296e712db28066fb3c5447f5331b6dd43ea3d", "3e679bb694f321e05f86e8929c2533ca8cbeda6e02d43c8ee023109d68553059"},
@@ -309,7 +310,7 @@ func TestTreeReaderSummaryMatchesArchivedWorkerTreeGolden(t *testing.T) {
 		checkAnalysisGolden(t, data,
 			"a1c8258d0ea7f9fbf4ff5178c54c29a4889f2d70bdff35fb7d00afcd6ba6b3d0",
 			"e6f319a995ba0191e98c99647af8b61695d7284011d5e2deeade0a21a3fdee4c",
-			"cac51e545b87dee49901e34d8a2ef4688d6a10c691ab1f47a2d8530a95e22b84")
+			"39846a833357030d6310d8b4d9031f40ae5fd045563fb43a813593c546b1f5ac")
 		if a := owner.MemorySnapshot().Analysis; a.SummaryReads != int64(i) || a.SummaryWrites != int64(1-i) || a.RecordReads != int64(8-i) {
 			t.Fatalf("read %d: %+v", i, a)
 		}

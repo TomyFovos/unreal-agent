@@ -21,6 +21,9 @@ import (
 // The hello ID advertises phase frames. Earlier processes ignore that field.
 const modelProgressHandshake inbox.ID = "model_progress"
 
+// A child only emits live grant queries when the parent accepts them.
+const modelProgressGrantsHandshake inbox.ID = "model_progress_grants"
+
 type frame struct {
 	Version           uint32
 	Connection        string
@@ -41,6 +44,8 @@ type frame struct {
 	// child's request (approval, approval_done) or the parent's answer
 	// (decide). None of these is durable: a restarted child asks again.
 	Mode          permission.Mode     `json:",omitzero"`
+	Grant         *grantQuery         `json:",omitzero"`
+	Granted       bool                `json:",omitzero"`
 	Approval      *Approval           `json:",omitzero"`
 	ModelProgress *host.ModelProgress `json:",omitzero"`
 }
@@ -121,6 +126,7 @@ type endpoint struct {
 	receive                   func(context.Context, inbox.Input) (host.Receipt, error)
 	mu                        sync.Mutex
 	pending                   map[inbox.ID]chan reply
+	grants                    map[inbox.ID]chan bool
 }
 
 func (e *endpoint) send(ctx context.Context, input inbox.Input) (host.Receipt, error) {
@@ -162,6 +168,17 @@ func (e *endpoint) accept(f frame) error {
 		return fmt.Errorf("stale or mismatched peer channel")
 	}
 	switch f.Kind {
+	case "grant_result":
+		if f.ID == "" {
+			return fmt.Errorf("invalid grant reply")
+		}
+		e.mu.Lock()
+		if ch := e.grants[f.ID]; ch != nil {
+			delete(e.grants, f.ID)
+			ch <- f.Granted // capacity one, single delivery
+		}
+		e.mu.Unlock()
+		return nil
 	case "ack":
 		if f.ID == "" || (f.Receipt == nil && f.Error == "") {
 			return fmt.Errorf("invalid peer acknowledgement")

@@ -160,11 +160,12 @@ func (o *contextObserver) observeItem(r itemRecord) {
 		o.wait(contextstate.WaitParentFailure, "parent", "", "", time.Time{}, true)
 	case sessionstore.ModelResponse:
 		o.acknowledgeChildReports(v)
-		o.questions(item.Sequence, v)
+		o.questions(item)
 		if failure := v.Response.Failure; failure != nil && o.hasLiveChildOperation() {
 			o.wait(contextstate.WaitParentFailure, "parent", "", failure.Code, time.Time{}, false)
 		}
 	case sessionstore.HostRecord:
+		o.questions(item)
 		if o.metrics != nil && v.Context != nil && v.Context.IsBoundary() {
 			contextFactRow(o.metrics, item.Sequence).Pending = new(o.analysis.pending())
 		}
@@ -208,8 +209,16 @@ func (o *contextObserver) input(seq sessionstore.Sequence, v inbox.Input) {
 		}
 		o.source = record.Input(o.id(), uint64(seq), record.UserMessage)
 		o.add(contextstate.RequestChanged, string(v.ID), contextstate.Request{
-			ID: string(v.ID), TS: o.at, Origin: contextstate.HumanInput, Locator: o.source, Text: text,
+			ID: string(v.ID), TS: o.at, Origin: contextstate.HumanInput, Locator: o.source, Text: text, KeepQuestions: v.KeepQuestions || v.AnswerTo != "",
 		})
+		if v.AnswerTo != "" {
+			// The external input is the canonical answer. Derive the L2 update
+			// atomically with its user-message locator, also during replay.
+			o.add(contextstate.QuestionChanged, v.AnswerTo, contextstate.Question{
+				ID: v.AnswerTo, Status: contextstate.QuestionAnswered, TS: o.at,
+				Locator: record.Locator(v.AnswerTo), Answer: o.source,
+			})
+		}
 		o.recent("user_message", "", "", "U1")
 	case inbox.InputPeer:
 		p, err := v.DecodePeerMessage()
@@ -240,24 +249,9 @@ func (o *contextObserver) input(seq sessionstore.Sequence, v inbox.Input) {
 	}
 }
 
-func (o *contextObserver) questions(seq sessionstore.Sequence, v sessionstore.ModelResponse) {
-	for part, item := range v.Response.Output {
-		m, ok := item.Data.(llm.Message)
-		if !ok || m.Role != llm.RoleAssistant {
-			continue
-		}
-		var lineNumber int64
-		for line := range strings.SplitSeq(m.Text, "\n") {
-			lineNumber++
-			line = strings.TrimSpace(line)
-			if !strings.HasPrefix(line, contextstate.QuestionMarker) {
-				continue
-			}
-			loc := record.Address{Session: o.id(), Sequence: uint64(seq), Kind: record.AssistantMessage, Part: part, Line: lineNumber}.Locator()
-			o.add(contextstate.QuestionChanged, string(loc), contextstate.Question{
-				ID: string(loc), TS: o.at, FirstLine: line, Status: contextstate.QuestionOpen, Locator: loc, Marker: true,
-			})
-		}
+func (o *contextObserver) questions(item sessionstore.Item) {
+	for q := range item.UserQuestions(o.id()) {
+		o.add(contextstate.QuestionChanged, q.ID, q)
 	}
 }
 

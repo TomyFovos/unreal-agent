@@ -23,7 +23,7 @@ import (
 // visibility do not alter cells. CSI H/K implement the terminal's public rules.
 type screenObserver struct {
 	mu    sync.Mutex
-	cells [40][160]string
+	cells [40][512]string // include right-aligned fields up to the maximum layout width
 	x, y  int
 	raw   bytes.Buffer
 }
@@ -54,12 +54,10 @@ func (s *screenObserver) Write(p []byte) (int, error) {
 				if len(parts) > 1 {
 					col, _ = strconv.Atoi(parts[1])
 				}
-				s.y = max(0, min(39, row-1))
-				s.x = max(0, min(159, col-1))
+				s.y = max(0, min(len(s.cells)-1, row-1))
+				s.x = max(0, min(len(s.cells[s.y])-1, col-1))
 			case 'K':
-				for x := s.x; x < 160; x++ {
-					s.cells[s.y][x] = ""
-				}
+				clear(s.cells[s.y][s.x:])
 			}
 			continue
 		}
@@ -84,7 +82,7 @@ func (s *screenObserver) Write(p []byte) (int, error) {
 		}
 		g := uniseg.NewGraphemes(data[:end])
 		for g.Next() {
-			if s.x+g.Width() <= 160 {
+			if s.x < len(s.cells[s.y]) && s.x+g.Width() <= len(s.cells[s.y]) {
 				s.cells[s.y][s.x] = g.Str()
 				for n := 1; n < g.Width(); n++ {
 					s.cells[s.y][s.x+n] = "\x00" // continuation cell, not a blank
@@ -101,9 +99,9 @@ func (s *screenObserver) text() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var lines []string
-	for _, row := range s.cells {
+	for i := range s.cells {
 		var b strings.Builder
-		for _, c := range row {
+		for _, c := range s.cells[i][:] {
 			if c == "\x00" {
 				continue
 			}
@@ -145,10 +143,10 @@ func TestLiveRunHelpCompletionScrollAndPastedUnknownCommand(t *testing.T) {
 	keys <- Key{Text: "/help"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "help") && strings.Contains(out.text(), "「/」でコマンドを検索")
+		return strings.Contains(out.text(), "help") && strings.Contains(out.text(), "入力欄で / を押して検索")
 	})
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return !strings.Contains(out.text(), "「/」でコマンドを検索") })
+	waitFor(t, func() bool { return !strings.Contains(out.text(), "入力欄で / を押して検索") })
 	f.mu.Lock()
 	if len(f.inputs) != 0 {
 		t.Fatal("closing help submitted input")
@@ -215,13 +213,13 @@ func TestLiveRunPendingCancelWaitingAndPersistentRetry(t *testing.T) {
 	keys <- Key{Text: "outbox message"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "sending  outbox message") && strings.Contains(out.text(), "^C cancel waiting")
+		return strings.Contains(out.text(), "送信中  outbox message") && strings.Contains(out.text(), "Ctrl+C 待機を中止")
 	})
 	keys <- Key{Name: "enter"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "request pending; ^C cancels waiting") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "処理結果を待っています。") })
 	keys <- Key{Name: "cancel"}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "stopped waiting") && !strings.Contains(out.text(), "^C stop session") && !strings.Contains(out.text(), "^C cancel waiting")
+		return strings.Contains(out.text(), "待機を中止しました。") && !strings.Contains(out.text(), "^C stop session") && !strings.Contains(out.text(), "Ctrl+C 待機を中止")
 	})
 	f.mu.Lock()
 	if len(f.inputs) != 1 || f.inputs[0].Kind != inbox.InputExternal {

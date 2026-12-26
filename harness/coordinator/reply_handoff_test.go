@@ -620,3 +620,27 @@ func TestReplyStopDoesNotBlockOnTheInboxRead(t *testing.T) {
 		run.assertRunning(t)
 	})
 }
+
+func TestExplicitQuestionAnswerBypassesReplyFork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		run := newStopTestRun(t, 0)
+		adapter := enableReplyPath(run, func(context.Context, llm.ReplyRequest) (llm.ReplyResult, error) {
+			return llm.ReplyResult{}, errors.ErrUnsupported
+		})
+		run.start(t)
+		run.input(t, externalEvent(t, 0, "work", "long work"))
+		const text = "Use the second target."
+		answer := externalEvent(t, 1, "answer", text)
+		answer.AnswerTo = "rec:session-1/2/message/0?line=1"
+		run.input(t, answer)
+		settle()
+		if len(adapter.replyRequestsSnapshot()) != 0 {
+			t.Fatal("user's answer was forked as a new question")
+		}
+		run.respond(t, 0, textResponse("work completed"))
+		if run.modelCallCount() != 2 || countIn(t, lastRequestDump(t, run), text) != 1 {
+			t.Fatal("working path did not receive the explicit answer exactly once")
+		}
+		run.respond(t, 1, textResponse("acknowledged"))
+	})
+}

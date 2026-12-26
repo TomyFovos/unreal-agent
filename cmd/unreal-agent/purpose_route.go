@@ -7,7 +7,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/subagent"
 )
 
-// childPurposes only returns enabled, delegable purposes. A session's lead
+// childPurposes keeps disabled IDs for explicit diagnostics only. A lead
 // and its parent use the same scope, even via a CLI child's local gateway.
 func (s subagentModelScope) childPurposes(ctx context.Context, id session.ID) ([]subagent.Purpose, error) {
 	cfg, err := s.purposes(ctx, id)
@@ -40,7 +40,11 @@ func (s subagentModelScope) childPurposes(ctx context.Context, id session.ID) ([
 	}
 	var result []subagent.Purpose
 	for _, def := range cfg.Purposes {
-		if def.Disabled || def.Role == "main" {
+		if def.Role == "main" {
+			continue
+		}
+		if def.Disabled {
+			result = append(result, subagent.Purpose{ID: def.ID, CallerPurpose: parent, Disabled: true})
 			continue
 		}
 		p := subagent.Purpose{

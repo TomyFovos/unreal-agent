@@ -64,6 +64,7 @@ type turn struct {
 	usageReported       bool
 	messages            map[stepID]usageStep
 	lastAssistantInput  *int64
+	lastMainModel       string // last top-level message, not the CLI selection alias
 	resultUsage         *llm.Usage
 	sawNested           bool // written by the stream reader
 	agents              agentTranscripts
@@ -171,6 +172,7 @@ func (t *turn) handle(f frame) *frame {
 		case "message_start":
 			t.mu.Lock()
 			t.captureFirstRequest(event.Message.Usage)
+			t.lastMainModel = event.Message.Model
 			t.stepStart, t.stepUsage = t.mark, usage{}
 			t.batchInputTokens = 0
 			if t.stepStart.IsZero() {
@@ -229,6 +231,9 @@ func (t *turn) handle(f frame) *frame {
 		t.mu.Lock()
 		if f.ParentToolUseID == nil {
 			t.captureFirstRequest(m.Usage)
+			if m.Model != "" && m.Model != "<synthetic>" {
+				t.lastMainModel = m.Model
+			}
 			if m.Usage != nil {
 				if inputTokens := m.Usage.inputTokens(); inputTokens > 0 {
 					t.batchInputTokens = inputTokens
@@ -765,7 +770,13 @@ func (t *turn) finish(result *frame) llm.Response {
 			response.Usage.Unknown = slices.DeleteFunc(response.Usage.Unknown, func(f llm.UsageField) bool { return f == llm.UsageReasoning })
 		}
 	}
+	window := result.contextWindow(first(t.lastMainModel, t.model))
+	if response.Generation == nil && window > 0 {
+		// The Host supplies timing for responses without stream events.
+		response.Generation = &llm.GenerationStatistics{Model: t.model}
+	}
 	if response.Generation != nil {
+		response.Generation.ContextWindow = window
 		response.Generation.Tokens = llm.ReportedTokens(response.Usage)
 	}
 	if result.StopReason == "refusal" {

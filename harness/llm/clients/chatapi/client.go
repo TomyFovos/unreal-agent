@@ -142,6 +142,13 @@ func encode(r llm.Request) ([]byte, error) {
 	return json.Marshal(body, json.Deterministic(true))
 }
 
+// Reply keeps the configured Chat Completions endpoint and credential.
+func (c *Client) Reply(ctx context.Context, req llm.ReplyRequest) (llm.ReplyResult, error) {
+	fork := *c
+	fork.attempts = 1
+	return responsesapi.ReplyOnce(ctx, &fork, req)
+}
+
 func (c *Client) Respond(ctx context.Context, r llm.Request, options llm.RequestOptions) (llm.Response, error) {
 	body, err := encode(r)
 	if err != nil {

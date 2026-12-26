@@ -12,11 +12,17 @@ import (
 
 const absentMeasure = "—"
 
+type analysisOptions struct {
+	detail, hideIdle bool
+	focus, sort      int
+}
+
 type analysisPainter struct {
-	width int
-	theme Theme
-	ja    bool
-	rows  []line
+	options analysisOptions
+	width   int
+	theme   Theme
+	ja      bool
+	rows    []line
 }
 
 func (p *analysisPainter) tr(en, ja string) string {

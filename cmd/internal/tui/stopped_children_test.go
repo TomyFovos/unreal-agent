@@ -66,7 +66,7 @@ func TestStoppedParentChildrenUseSameStateInAllDisplays(t *testing.T) {
 				if len(o.cards) != 1 || len(o.beads) != 2 {
 					t.Fatalf("stopped children retained as cards: cards=%+v beads=%+v", o.cards, o.beads)
 				}
-			} else if !strings.Contains(headerText, "裏で作業中 子2") || !strings.Contains(o.cards[0].now, "子 2件 作業中") || !strings.Contains(dockText, "作業中 2") || len(o.cards) != 3 {
+			} else if !strings.Contains(headerText, "裏で作業中 子2") || !strings.Contains(o.cards[0].now, "子 2件 作業中") || dockText != "" || len(o.cards) != 3 {
 				t.Fatalf("live grandchildren hidden: header=%q main=%q dock=%q cards=%+v", headerText, o.cards[0].now, dockText, o.cards)
 			}
 		})

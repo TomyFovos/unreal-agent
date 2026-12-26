@@ -30,6 +30,7 @@ type State struct {
 	DoneWhileIdle   Entries[IdleDone]   `json:"done_while_idle"`
 	RecentEvents    []RecentEvent       `json:"recent_events"`
 	Metrics         Metrics             `json:"metrics"`
+	QuestionFloor   uint64              `json:"question_floor,omitzero"`   // replay boundary for legacy dismissals
 	LastHumanInput  uint64              `json:"last_human_input,omitzero"` // replay bookkeeping
 	Extra           jsontext.Value      `json:",embed"`
 }
@@ -103,16 +104,17 @@ const (
 
 type Request struct {
 	Evidence
-	ID        string           `json:"id"`
-	TS        time.Time        `json:"ts"`
-	FirstLine string           `json:"first_line"`
-	Chars     int              `json:"chars"`
-	Locator   record.Locator   `json:"locator"`
-	Origin    RequestOrigin    `json:"origin,omitempty"`
-	Original  record.Locator   `json:"original,omitempty"`
-	Aliases   []record.Locator `json:"aliases,omitempty"`
-	Status    RequestStatus    `json:"status,omitempty"`
-	Text      string           `json:"text,omitempty"`
+	ID            string           `json:"id"`
+	TS            time.Time        `json:"ts"`
+	FirstLine     string           `json:"first_line"`
+	Chars         int              `json:"chars"`
+	Locator       record.Locator   `json:"locator"`
+	KeepQuestions bool             `json:"keep_questions,omitzero"`
+	Origin        RequestOrigin    `json:"origin,omitempty"`
+	Original      record.Locator   `json:"original,omitempty"`
+	Aliases       []record.Locator `json:"aliases,omitempty"`
+	Status        RequestStatus    `json:"status,omitempty"`
+	Text          string           `json:"text,omitempty"`
 }
 
 type Rule struct {

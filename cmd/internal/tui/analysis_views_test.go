@@ -16,7 +16,10 @@ import (
 )
 
 func analysisText(r analysis.Report, view string, width int, raw bool) string {
-	rows := analysisRows(r, analysisTarget{view: view, width: width, raw: raw}, Theme{Plain: true})
+	return analysisOptionText(r, view, width, raw, analysisOptions{})
+}
+func analysisOptionText(r analysis.Report, view string, width int, raw bool, options analysisOptions) string {
+	rows := analysisRows(r, analysisTarget{view: view, width: width, raw: raw, options: options}, Theme{Plain: true})
 	lines := make([]string, len(rows))
 	for i, row := range rows {
 		lines[i] = row.plain()
@@ -41,8 +44,8 @@ func TestAnalysisSurfacesCausesOutliersAndFullModels(t *testing.T) {
 	model := "deepseek-v4.1-flash"
 	usage := viewer.Usage{Known: true, Input: 479300, CachedInput: 239000, Output: 500, Unknown: []llm.UsageField{llm.UsageCacheWriteInput}}
 	r.Turns = append(r.Turns, analysis.Turn{Number: 1402, ObservedModel: model, Usage: usage})
-	turns := strings.Split(analysisText(r, "Turns", 99, false), "\n")
-	if len(turns) <= 2 || !strings.Contains(turns[2], "#1402 "+model) {
+	turns := strings.Split(analysisOptionText(r, "Turns", 99, false, analysisOptions{sort: 2}), "\n")
+	if len(turns) <= 2 || !strings.Contains(turns[1], "#1402 "+model) {
 		t.Fatalf("largest input should be the first turn: %q", turns[:min(len(turns), 3)])
 	}
 	r.Dashboard.Children[0].Title = strings.Repeat("長い日本語タイトル", 10)
@@ -51,9 +54,9 @@ func TestAnalysisSurfacesCausesOutliersAndFullModels(t *testing.T) {
 	r.Dashboard.Usage[0].Model = model
 	r.Dashboard.Usage[0].Usage = usage
 	for _, check := range []struct{ view, text string }{
-		{"Usage", "…  " + model}, {"Usage", "W —  U —  N 240.3k"}, {"Agents", " worker     " + model},
+		{"Usage", model}, {"Usage", "N 240.3k"}, {"Agents", " worker     " + model},
 	} {
-		if got := analysisText(r, check.view, 99, false); !strings.Contains(got, check.text) {
+		if got := analysisOptionText(r, check.view, 99, false, analysisOptions{detail: true}); !strings.Contains(got, check.text) {
 			t.Errorf("%s missing %q\n%s", check.view, check.text, got)
 		}
 	}
@@ -82,7 +85,7 @@ func TestAnalysisContextShowsActivePolicyAndPeriodMetrics(t *testing.T) {
 			{Provider: "claude", From: &changed, Policy: &current, Numbers: analysis.ContextNumbers{"rebuilds": {Value: new(0.0)}}},
 		}}},
 	}}
-	got := analysisText(r, "Context", 105, false)
+	got := analysisOptionText(r, "Context", 105, false, analysisOptions{detail: true})
 	for _, want := range []string{"Latest applied policy by route", "claude  W 180000 · ×0.6 · L2 4000",
 		"opencode-go / lead  W 200000", "opencode-go / lead  " + displayTime(from, "01/02 15:04:05"), "excerpt 128 chars",
 		"Rebuilds by policy period", "W 200000 · ×0.5 · L2 5000", "Rebuilds 2 · mean after 24.0k tokens · first cache read 68.0%",
@@ -98,7 +101,7 @@ func TestAnalysisShowsKnownFailuresAndUnknownToolResults(t *testing.T) {
 	r.Dashboard.Failures = append(r.Dashboard.Failures, analysis.Event{Kind: "child", Name: "undated failure"})
 	r.Dashboard.Tools = append(r.Dashboard.Tools, analysis.ToolSample{Name: "Bash", Result: "unknown", Start: r.At.Add(-time.Minute), End: r.At},
 		analysis.ToolSample{Name: "Bash", Start: r.At})
-	if got := analysisText(r, "Errors", 99, false); !strings.Contains(got, "~1 / 2") {
+	if got := analysisOptionText(r, "Errors", 99, false, analysisOptions{detail: true}); !strings.Contains(got, "~1 / 2") {
 		t.Fatal("an undated child failure hid a known last-hour failure", got)
 	}
 	if got := analysisText(r, "Tools", 99, false); !strings.Contains(got, "1 result unknown  1 incomplete") {
@@ -236,15 +239,15 @@ func analysisFixture() analysis.Report {
 func TestAnalysisChartsAllViewsAt80And160(t *testing.T) {
 	r := analysisFixture()
 	want := map[string][]string{
-		"Overview":                     {"Cache read 1h", "Next 3h", "Remaining allowance", "Active children", "Failures"},
-		"Usage":                        {"By model", "By role", "Top children", "Cache writes", "Hourly weighted tokens", "collector", "Build release package"},
-		analysis.SubscriptionUsageView: {"17.5%", "6.0%", "(before reset)", "(after reset)", "pp/h", "Observed ", "—"},
-		"Context":                      {"120.0k", "threshold", "mid_turn", "First", "Steady", "L3 —", "Security exclusions 2 / 80"},
+		"Overview":                     {"Cache read 1h", "Hourly usage", "Assignments by parent"},
+		"Usage":                        {"Tokens excluding cache reads", "Calls", "collector", "avg input"},
+		analysis.SubscriptionUsageView: {"82.5%", "94.0%", "points", "reset", "—"},
+		"Context":                      {"threshold", "mid_turn", "First", "Steady", "L1", "Security exclusions 2 / 80"},
 		"Agents":                       {"Build release package", "Review export path", "collector", "49m", "Failed"},
-		"Tools":                        {"Bash", "Failure rate", "50.0%", "Slowest calls", "5m00s"},
+		"Tools":                        {"Bash", "Failure rate", "50.0%", "median", "5m00s"},
 		"Time":                         {"Approval", "Waiting for children", "Model generation", "Per hour"},
-		"Errors":                       {"Failures", "Recent failures", "Transport timeout", "Review export path"},
-		"Turns":                        {"relative to largest turn", "#12", "R 54.0k"},
+		"Errors":                       {"Recorded errors", "Transport timeout", "Review export path"},
+		"Turns":                        {"Turn order", "#12", "R 54.0k"},
 	}
 	for _, view := range analysis.Views[:len(analysis.Views)-1] {
 		for _, width := range []int{80, 160} {
@@ -253,7 +256,7 @@ func TestAnalysisChartsAllViewsAt80And160(t *testing.T) {
 					theme := Theme{Plain: true, ASCII: ascii}
 					p := readyAnalysis(r, view, theme, width)
 					f := RenderFrame(Snapshot{}, UIState{analysis: p, Theme: theme}, width, 24)
-					if len(f.Lines) != 24 || f.Lines[0] != analysisQuestion(view, false) || strings.Contains(strings.Join(f.Lines, "\n"), "Ask") {
+					if len(f.Lines) != 24 || f.Lines[0] != analysisQuestion(view, false) || strings.Contains(strings.Join(f.Lines, "\n"), "Input or /") {
 						t.Fatal("question or whole-screen viewport missing", f)
 					}
 					content := make([]string, len(p.rows))
@@ -285,13 +288,13 @@ func TestAnalysisChartsAllViewsAt80And160(t *testing.T) {
 							t.Fatalf("missing %q\n%s", s, text)
 						}
 					}
-					if view == "Overview" || view == "Usage" || view == "Context" || view == analysis.SubscriptionUsageView {
+					if view == "Overview" || view == "Context" || view == analysis.SubscriptionUsageView {
 						if ascii && !strings.Contains(text, "-----") || !ascii && !strings.ContainsFunc(text, func(r rune) bool { return r > 0x2800 && r < 0x2900 }) {
 							t.Fatal("missing multi-row chart", text)
 						}
 					}
-					if ascii && view == analysis.SubscriptionUsageView && !strings.Contains(text, ".  .") {
-						t.Fatal("missing dotted forecast", text)
+					if view == analysis.SubscriptionUsageView && (strings.Contains(text, "forecast") || strings.Contains(text, "pp/h") || strings.Contains(text, "EMA")) {
+						t.Fatal("removed forecast still displayed", text)
 					}
 				})
 			}
@@ -306,7 +309,7 @@ func TestAnalysisExportQuestionAndChoices(t *testing.T) {
 			p.key(Key{Name: "enter"}, Frame{})
 			f := RenderFrame(Snapshot{}, UIState{analysis: p, Theme: Theme{ASCII: ascii, Plain: true}}, width, 24)
 			text := strings.Join(f.Lines, "\n")
-			if strings.TrimSpace(f.Lines[0]) != analysisQuestion("Export", false) || !strings.Contains(text, "JSON") || !strings.Contains(text, "Markdown") {
+			if !strings.Contains(f.Lines[0], analysisQuestion("Export", false)) || !strings.Contains(text, "JSON") || !strings.Contains(text, "Markdown") {
 				t.Fatal("export choices or question missing", text)
 			}
 			p.key(Key{Name: "escape"}, f)
@@ -355,7 +358,7 @@ func TestAnalysisUnknownValuesAndLegacyJapanese(t *testing.T) {
 		lines = append(lines, line.plain())
 	}
 	text := strings.Join(lines, "\n")
-	for _, s := range []string{"旧要約方式の記録 2 件", "L1 —  L2 —  L3 —", "W —"} {
+	for _, s := range []string{"旧要約方式の記録 2 件", "L1 —  L2 —"} {
 		if !strings.Contains(text, s) {
 			t.Fatal("legacy data was obscured", text)
 		}
@@ -371,7 +374,7 @@ func TestAnalysisUnknownValuesAndLegacyJapanese(t *testing.T) {
 		t.Fatal("Japanese question missing", f.Lines[0])
 	}
 	p2 := readyAnalysis(r, "Usage", Theme{Plain: true}, 80)
-	if p2.rows[3].plain() != absentMeasure {
+	if len(p2.rows) == 0 || p2.rows[len(p2.rows)-1].plain() != absentMeasure {
 		t.Fatal("empty usage represented a measured zero", p2.rows)
 	}
 }
@@ -427,7 +430,7 @@ func TestAnalyzeReturnsToChatDuringBlockedHistoryRead(t *testing.T) {
 			},
 		})
 	}()
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Ask") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "Input or /") })
 	keys <- Key{Text: "/analyze"}
 	keys <- Key{Name: "enter"}
 	waitFor(t, func() bool { return strings.Contains(out.text(), "Overview") })
@@ -443,12 +446,12 @@ func TestAnalyzeReturnsToChatDuringBlockedHistoryRead(t *testing.T) {
 		t.Fatal("analysis did not start reading after selecting a sheet")
 	}
 	waitFor(t, func() bool {
-		return strings.Contains(out.text(), "Reading analysis") && strings.Contains(out.text(), "Is this Session healthy") && !strings.Contains(out.text(), "Ask")
+		return strings.Contains(out.text(), "Reading analysis") && strings.Contains(out.text(), "Overview") && !strings.Contains(out.text(), "Input or /")
 	})
 	keys <- Key{Name: "escape"}
 	waitFor(t, func() bool { return strings.Contains(out.text(), "Enter open") })
 	keys <- Key{Name: "escape"}
-	waitFor(t, func() bool { return strings.Contains(out.text(), "Ask") })
+	waitFor(t, func() bool { return strings.Contains(out.text(), "Input or /") })
 	select {
 	case <-ended:
 	case <-time.After(3 * time.Second):

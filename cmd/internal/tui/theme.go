@@ -89,7 +89,20 @@ const (
 	stateMain
 	stateYou
 	dimColor
+	dividerColor
+	selectionColor
 	codeColor
+	headerBand
+	headerRule
+	modalWarn
+	modalBase
+	modalFocus
+	// Ten gray levels for the fractional tick of the cache gauge.
+	gaugeEmpty
+	gaugeFull = gaugeEmpty + 10
+	// Presentation-only bit on foreground roles. Do not enlarge each
+	// cached glyph by another machine word to mark a temporary overlay.
+	modalDim colorRole = 1 << 7
 )
 
 type terminalColor struct {
@@ -98,29 +111,59 @@ type terminalColor struct {
 }
 type roleColors struct{ fg, bg terminalColor }
 
-var palette = map[colorRole]roleColors{
-	bandSession:  {terminalColor{0xEEEDFE, 255, 97}, terminalColor{0x3C3489, 55, 45}},
-	bandOK:       {terminalColor{0xE1F5EE, 194, 30}, terminalColor{0x085041, 23, 42}},
-	bandWarn:     {terminalColor{0xFAEEDA, 230, 30}, terminalColor{0x633806, 94, 43}},
-	bandBad:      {terminalColor{0xFCEBEB, 224, 97}, terminalColor{0x791F1F, 88, 41}},
-	bandNeutral:  {terminalColor{0xD3D1C7, 252, 97}, terminalColor{0x2C2C2A, 236, 100}},
-	chipColor:    {terminalColor{0xD3D1C7, 252, 97}, terminalColor{0x24242A, 235, 100}},
-	chipBad:      {terminalColor{0xFCEBEB, 224, 97}, terminalColor{0x501313, 52, 41}},
-	cardColor:    {bg: terminalColor{0x1F1F25, 235, 0}},
-	cardAltColor: {bg: terminalColor{0x232329, 236, 0}},
-	youBlock:     {bg: terminalColor{0x22222A, 235, 0}},
-	badgeColor:   {terminalColor{0xF1EFE8, 255, 97}, terminalColor{0x444441, 238, 100}},
-	stateRun:     {fg: terminalColor{0x5DCAA5, 79, 36}},
-	stateStall:   {fg: terminalColor{0xFAC775, 222, 33}},
-	stateBad:     {fg: terminalColor{0xF09595, 210, 31}},
-	stateDone:    {fg: terminalColor{0x97C459, 149, 32}},
-	stateMain:    {fg: terminalColor{0xAFA9EC, 147, 35}},
-	stateYou:     {fg: terminalColor{0x85B7EB, 111, 36}},
-	dimColor:     {fg: terminalColor{0x86847C, 244, 0}},
-}
+// Keep separate semantic roles even when they share an ink. In 16-color
+// terminals card surfaces inherit the background; compact labels use black.
+var (
+	lavender     = terminalColor{0xA78BFA, 141, 95}
+	textInk      = terminalColor{0xEAEAEA, 255, 97}
+	mutedInk     = terminalColor{0x8E8E8E, 245, 37}
+	warningInk   = terminalColor{0xFDE047, 221, 93}
+	errorInk     = terminalColor{0xF87171, 203, 91}
+	labelSurface = terminalColor{0x1F1F1F, 234, 40}
+	cardSurface  = terminalColor{0x1F1F1F, 234, 0}
 
-// visualStyle is shared by future bands, chips and cards; legacy layouts keep
-// their existing styles until their own redesign step.
+	palette = map[colorRole]roleColors{
+		headerBand:   {terminalColor{0xC6C6C6, 251, 37}, terminalColor{0x1E1E1E, 234, 40}},
+		headerRule:   {fg: terminalColor{0x666666, 241, 37}},
+		modalWarn:    {fg: terminalColor{0xF8C15B, 215, 93}},
+		modalBase:    {terminalColor{0xC6C6C6, 251, 37}, terminalColor{0x201F20, 234, 40}},
+		modalFocus:   {terminalColor{0xF5F5F5, 255, 97}, terminalColor{0x323135, 236, 100}},
+		bandSession:  {lavender, labelSurface},
+		bandOK:       {lavender, labelSurface},
+		bandWarn:     {warningInk, labelSurface},
+		bandBad:      {errorInk, labelSurface},
+		bandNeutral:  {mutedInk, labelSurface},
+		chipColor:    {textInk, labelSurface},
+		chipBad:      {errorInk, labelSurface},
+		cardColor:    {bg: cardSurface},
+		cardAltColor: {bg: cardSurface},
+		youBlock:     {bg: cardSurface},
+		badgeColor:   {textInk, terminalColor{0x2E2E2E, 236, 100}},
+		stateRun:     {fg: lavender},
+		stateStall:   {fg: warningInk},
+		stateBad:     {fg: errorInk},
+		stateDone:    {fg: textInk},
+		stateMain:    {fg: textInk},
+		stateYou:     {fg: lavender},
+		dimColor:     {fg: terminalColor{0x8E8E8E, 245, 0}},
+		dividerColor: {fg: terminalColor{0x2E2E2E, 236, 0}},
+
+		gaugeEmpty:     {fg: terminalColor{0x232323, 235, 90}},
+		gaugeEmpty + 1: {fg: terminalColor{0x606060, 241, 37}},
+		gaugeEmpty + 2: {fg: terminalColor{0x6A6A6A, 242, 37}},
+		gaugeEmpty + 3: {fg: terminalColor{0x747474, 243, 37}},
+		gaugeEmpty + 4: {fg: terminalColor{0x7E7E7E, 244, 37}},
+		gaugeEmpty + 5: {fg: terminalColor{0x888888, 245, 37}},
+		gaugeEmpty + 6: {fg: terminalColor{0x929292, 246, 37}},
+		gaugeEmpty + 7: {fg: terminalColor{0x9C9C9C, 247, 37}},
+		gaugeEmpty + 8: {fg: terminalColor{0xA6A6A6, 248, 37}},
+		gaugeEmpty + 9: {fg: terminalColor{0xB0B0B0, 249, 37}},
+		gaugeFull:      {fg: terminalColor{0xBABABA, 250, 37}},
+		// The selection uses reverse video, including with NO_COLOR.
+		selectionColor: {lavender, terminalColor{0x121212, 233, 40}},
+	}
+)
+
 func visualStyle(role colorRole) style {
 	s := style{fg: role}
 	if palette[role].bg != (terminalColor{}) {
@@ -142,18 +185,22 @@ var (
 	successStyle   = style{fg: stateDone}
 	failureStyle   = style{bold: true, fg: stateBad}
 	warningStyle   = style{bold: true, fg: stateStall}
-	selectionStyle = style{reverse: true}
+	selectionStyle = style{reverse: true, fg: selectionColor, bg: selectionColor}
 )
 
 func (t Theme) sgr(s style) string {
 	if t.Plain {
 		return ""
 	}
+	if s.fg&modalDim != 0 {
+		s.fg &^= modalDim
+		return t.reviewBackdropSGR(s)
+	}
 	var codes []string
 	if s.bold {
 		codes = append(codes, "1")
 	}
-	if s.faint || !t.NoColor && t.Depth == Color16 && s.fg == dimColor {
+	if s.faint || !t.NoColor && t.Depth == Color16 && (s.fg == dimColor || s.fg == dividerColor) {
 		codes = append(codes, "2")
 	}
 	if s.italic {

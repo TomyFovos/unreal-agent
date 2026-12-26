@@ -21,7 +21,7 @@ func TestCodexCatalogPickerFailureReasonAndObservedEffort(t *testing.T) {
 	p := modelPicker(modelcatalog.Catalog{Available: true, Source: "Codex CLI model/list", Models: []modelcatalog.Model{{ID: "next", Name: "Next", Efforts: []llm.ReasoningEffort{"high", "xhigh"}, DefaultEffort: "high"}, {ID: "current", Name: "Current", Efforts: []llm.ReasoningEffort{"medium"}, DefaultEffort: "medium"}}}, current)
 	p.Selection = 0
 	e := p.effort(current)
-	if !reflect.DeepEqual(e.Options, []string{"high", "xhigh"}) || !strings.Contains(p.Hint, "access unverified") || current.Model != "current" {
+	if !reflect.DeepEqual(e.Options, []string{"high", "xhigh"}) || p.Hint != "" || current.Model != "current" {
 		t.Fatal("model-specific efforts were expanded or runtime changed")
 	}
 	p = modelPicker(modelcatalog.Catalog{ProblemCode: "secret-provider-text"}, current)

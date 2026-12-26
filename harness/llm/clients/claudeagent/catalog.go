@@ -26,14 +26,15 @@ type Account struct {
 }
 
 type cliModel struct {
-	Value            string   `json:"value"`
-	ResolvedModel    string   `json:"resolvedModel"`
-	DisplayName      string   `json:"displayName"`
-	Description      string   `json:"description"`
-	SupportsEffort   *bool    `json:"supportsEffort"`
-	Efforts          []string `json:"supportedEffortLevels"`
-	AdaptiveThinking *bool    `json:"supportsAdaptiveThinking"`
-	FastMode         *bool    `json:"supportsFastMode"`
+	ContextWindow    windowTokens `json:"contextWindow"`
+	Value            string       `json:"value"`
+	ResolvedModel    string       `json:"resolvedModel"`
+	DisplayName      string       `json:"displayName"`
+	Description      string       `json:"description"`
+	SupportsEffort   *bool        `json:"supportsEffort"`
+	Efforts          []string     `json:"supportedEffortLevels"`
+	AdaptiveThinking *bool        `json:"supportsAdaptiveThinking"`
+	FastMode         *bool        `json:"supportsFastMode"`
 }
 
 // Discover reads the models and login from Claude Code's initialize reply. It
@@ -137,7 +138,7 @@ func normalize(models []cliModel) modelcatalog.Catalog {
 			continue
 		}
 		seen[info.Value] = true
-		m := modelcatalog.Model{ID: info.Value, Name: info.DisplayName, ResolvedModel: info.ResolvedModel, Description: info.Description, SupportsEffort: info.SupportsEffort, AdaptiveThinking: info.AdaptiveThinking, FastMode: info.FastMode}
+		m := modelcatalog.Model{ID: info.Value, ContextWindow: int64(info.ContextWindow), Name: info.DisplayName, ResolvedModel: info.ResolvedModel, Description: info.Description, SupportsEffort: info.SupportsEffort, AdaptiveThinking: info.AdaptiveThinking, FastMode: info.FastMode}
 		if m.Name == "" {
 			m.Name = m.ID
 		}

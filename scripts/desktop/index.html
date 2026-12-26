@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>Unreal Agent</title>
+<link rel="stylesheet" href="xterm.css">
+<style>
+  body{margin:0;background:#121212;color:#eaeaea;font:14px Consolas,"BIZ UDGothic",monospace}
+  #term{position:fixed;inset:4px}
+  #term.drop{outline:2px solid #b6a5e9}
+  #notice{position:fixed;bottom:10px;left:12px;max-width:94vw;background:#242328;padding:5px 10px}
+  #notice:empty{display:none}
+  dialog{box-sizing:border-box;width:min(26rem,94vw);padding:20px;color:#eaeaea;background:#201f20;border:1px solid #555;color-scheme:dark}
+  dialog::backdrop{background:rgb(18 18 18 / 65%)}
+  h1{font-size:1.1rem;margin:0 0 18px}
+  label{display:grid;grid-template-columns:6rem 1fr;align-items:center;margin:10px 0}
+  select,input,button{font:inherit;background:#302f32;border:1px solid #555;color:inherit;padding:6px;min-width:0}
+  :focus-visible{outline:2px solid #b6a5e9}
+  #sample{background:#121212;color:#eaeaea;padding:12px;overflow-wrap:anywhere}
+  #font-error{color:#f87171}
+  .actions{display:flex;flex-wrap:wrap;gap:10px}
+  .actions button:first-child{margin-right:auto}
+  .actions button:last-child{background:#b6a5e9;color:#121212}
+</style>
+<div id="term"></div>
+<div id="notice" role="status"></div>
+<dialog id="fonts" aria-labelledby="font-title">
+  <form id="font-form">
+    <h1 id="font-title">連携端末のフォント</h1>
+    <label>英数字<select name="latin" autofocus></select></label>
+    <label>日本語<select name="japanese"></select></label>
+    <label>サイズ (pt)<input name="pt" type="number" required min="7" max="24" step="0.5" inputmode="decimal"></label>
+    <p id="sample">開発状況　Terra 0123456789<br>キャッシュヒット 91.6%</p>
+    <p id="font-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="font-default">標準に戻す</button>
+      <button type="button" id="font-cancel">キャンセル</button>
+      <button type="submit">保存</button>
+    </div>
+  </form>
+</dialog>
+<script src="xterm.js"></script>
+<script src="fit.js"></script>
+<script src="links.js"></script>
+<script src="client.js"></script>
+</html>

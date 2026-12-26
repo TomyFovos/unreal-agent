@@ -34,7 +34,7 @@ func TestCacheStatisticsLatestTotalSplitInspectAndExport(t *testing.T) {
 		t.Fatal("incorrect latest/cumulative ratios")
 	}
 	bar := statisticsBar(s, UIState{}, makeLayout(200, 40)).plain()
-	if !strings.Contains(bar, "キャッシュヒット ▕░░░░░░░░░░▏3.00%") {
+	if !strings.Contains(bar, "キャッシュヒット ▎░░░░░░░░░   3.0%") {
 		t.Fatal("Split must show the latest completed reply, not cumulative usage", bar)
 	}
 	report := m.Analysis(time.Now(), nil)

@@ -37,7 +37,7 @@ func (e *purposeEditor) edit(field, value string) { e.field = field; e.input.rep
 func (e *purposeEditor) submitField() {
 	value := strings.TrimSpace(e.input.Text())
 	switch e.field {
-	case "全体上限", "親別上限":
+	case "合計上限", "親ごとの上限":
 		e.submitLimit(value)
 		return
 	case "レビュー名":
@@ -343,17 +343,17 @@ func (e *purposeEditor) key(k Key, height int) bool {
 func (e *purposeEditor) redraw() {
 	p := e.picker
 	*p = Picker{Kind: "purposes", Selection: p.Selection, Offset: p.Offset}
-	scope := "この Session"
+	scope := "この会話"
 	if e.defaults {
 		scope = "今後の既定"
 	}
-	p.Title = "オーケストレーション設定　·　" + scope
-	p.Footer = []string{"↑↓ 選択　Enter 決定　Esc 戻る"}
+	p.Title = "オーケストレーション　·　" + scope
+	p.keys = advanceKeys
 	switch e.page {
 	case "keys":
 		p.Title = "モデル構成の操作"
-		p.Options = []string{"↑↓ 役割　←→ 候補　Enter モデルの選択", "1–9 選んだ候補を指定順位に移動　Del 解除", "B 自動切替の許可・解除　L 親・並列数", "R レビュー　P ひな形", "A 追加　C 複製　N 改名　D 説明", "T 実行種類　X 有効/無効　[ ] 行の並べ替え", "S 保存　Esc 戻る"}
-		p.Footer = []string{"Esc 戻る"}
+		p.Options = []string{"↑↓ 役割　←→ 候補　Enter モデルの選択", "1–9 選んだ候補を指定順位に移動　Del 解除", "B 自動切替の許可・解除　L 親・並列数", "R レビュー担当　P テンプレート", "A 役割追加　C 複製　N 名前変更　D 説明", "T 実行種類　X 有効/無効　[ ] 行の並べ替え", "S 保存　Esc 戻る"}
+		p.keys = "Esc 戻る"
 	case "apply":
 		p.Title = "メイン統括の第1候補"
 		p.Options = []string{"戻る"}
@@ -364,13 +364,13 @@ func (e *purposeEditor) redraw() {
 					p.Instructions = append(p.Instructions, "自動切替可　"+SafeText(formatChoice(v)))
 				}
 			}
-			p.Options = append(p.Options, "次のターンからこのモデルを使う")
+			p.Options = append(p.Options, "次の応答からこのモデルを使用")
 		} else {
 			p.Hint = "候補が変更されました。/model を開き直してください"
 		}
 	case "scope":
-		p.Title = "オーケストレーション設定"
-		p.Options = []string{"この Session", "今後の既定　·　新しい Session の用途に反映"}
+		p.Title = "オーケストレーション"
+		p.Options = []string{"この会話", "今後の既定（新しい会話に適用）"}
 	case "limits":
 		e.drawLimits()
 	case "reviews", "review-members", "review-delete", "pattern", "permit":
@@ -399,8 +399,8 @@ func (e *purposeEditor) redraw() {
 				}
 			}
 		}
-		p.Footer = []string{"Enter モデル　←→ 候補　1–9 順位　Del 解除　B 自動切替　S 保存",
-			"L 親・上限　R レビュー　P ひな形　A 追加　C 複製　N 改名　? 操作"}
+		p.Footer = []string{"←→ 候補　1–9 順位　Del 解除　B 自動切替の許可・解除　S 保存",
+			"L 親・並列数　R レビュー担当　P テンプレート　A 役割追加　C 複製　N 名前変更　? 操作一覧"}
 		if e.field == "" && !e.busy {
 			p.Matrix = e.buildMatrix()
 		}
@@ -425,7 +425,7 @@ func (e *purposeEditor) redraw() {
 		if len(issues) > 0 {
 			p.Instructions = []string{strings.Join(issues, "　")}
 		}
-		p.Footer = []string{modelCellHelp, "/ 検索　S 保存　Esc 戻る"}
+		p.Footer = []string{modelCellHelp, "/ 検索　S 保存"}
 		p.Options = make([]string, len(e.rows))
 		for i := range e.rows {
 			e.drawModel(i)
@@ -439,29 +439,46 @@ func (e *purposeEditor) redraw() {
 	case "confirm":
 		p.Title = "保存内容の確認　·　" + scope
 		if e.defaults {
-			p.Instructions = []string{"新しい Session の候補を変更します。メインの切替は別操作です"}
+			p.Instructions = []string{"新しい会話に適用します。現在のメインは切り替わりません。"}
 		}
-		p.Options = []string{"保存のみ　·　稼働中のモデルを維持"}
+		p.Options = []string{"保存のみ（現在のモデルを継続）"}
 		if !e.defaults && e.canApply && e.first().Provider != "" {
-			p.Options = append(p.Options, "保存して次のターンから適用　·　"+SafeText(formatChoice(e.first())))
+			p.Options = append(p.Options, "保存して次の応答から "+SafeText(formatChoice(e.first()))+" を使用")
 		}
 		p.Options = append(p.Options, "編集に戻る")
 		e.changes()
 	}
+	switch e.page {
+	case "confirm", "discard", "review-members", "review-delete", "permit", "apply":
+		p.keys = confirmKeys
+	case "roles":
+		p.keys = "Esc 戻る   Enter モデル"
+	case "models":
+		p.keys = "Esc 戻る   Enter 設定"
+	case "reviews":
+		p.keys = "Esc 戻る   Enter 担当"
+	case "limits":
+		p.keys = "Esc 戻る   Enter 編集"
+	}
 	if e.field != "" {
 		value := e.input.Text()
 		p.Hint = e.field + "　" + SafeText(value[:e.input.cursor]) + "▏" + SafeText(value[e.input.cursor:])
-		p.Footer = []string{"Enter 決定　Esc 入力を取り消す"}
+		p.Footer = nil
+		p.keys = confirmKeys
 	}
 	if e.message != "" {
 		p.Instructions = append([]string{SafeText(e.message)}, p.Instructions...)
 	}
 	if e.busy {
+		p.keys = " "
+		if e.page == "scope" {
+			p.keys = "Esc 中止"
+		}
 		p.Footer = nil
 	}
 }
 
-const modelCellHelp = "Enter この欄に設定　←→ 強度　数字・# 順位　Space 追加/解除"
+const modelCellHelp = "←→ 強度　数字・# 順位　Space 追加/解除"
 
 func (e *purposeEditor) drawModel(i int) {
 	p, r, row := e.picker, e.role(), e.rows[i]
@@ -486,7 +503,8 @@ func (e *purposeEditor) drawModel(i int) {
 	if i == p.Selection {
 		p.Footer[0] = modelCellHelp
 		if rank >= 0 && rank != e.column {
-			p.Footer[0] = "Enter 順位入力　←→ 強度　数字 順位　Space 追加/解除"
+			p.keys = "Esc 戻る   Enter 順位入力"
+			p.Footer[0] = "←→ 強度　数字 順位　Space 追加/解除"
 		}
 		p.Hint = SafeText(row.model.ID + "　·　" + choiceMode(c))
 		if row.model.AllowsFast(row.provider) {

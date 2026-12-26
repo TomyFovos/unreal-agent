@@ -6,6 +6,7 @@
 package clihost
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -302,11 +303,19 @@ func SessionCommandAvailable(s SubagentCLI) bool {
 // not wait for Unreal's children, or empty when the CLI has none.
 func Prompt(s SubagentCLI, monitor string) string {
 	prompt := workPrompt(s, monitor)
+	// Lookup stays available when the default role is down. Keep actual
+	// connection IDs out of the recurring prompt and discover them on demand.
+	if cli := cmp.Or(s.PurposeCommand, s.SettingsCommand, s.Binary); cli != "" {
+		if !LiteralCLI(cli) {
+			cli = "'" + cli + "'"
+		}
+		prompt += fmt.Sprintf("\nFor authorized API overrides, get exact IDs from %s subagent providers and omit --effort when indicated. Never guess IDs.", cli)
+	}
 	if cli := s.PurposeCommand; cli != "" {
 		if !LiteralCLI(cli) {
 			cli = "'" + cli + "'"
 		}
-		prompt += fmt.Sprintf("\nDiscover configured delegation with %s subagent purposes. Use subagent start --purpose-id ID for its selected model, optionally --work-id ID for reassignments. Use purpose IDs to honor configured parents and concurrency limits. A review lists participants, not alternatives. Main and lead sessions can each request independent reviews in parallel.", cli)
+		prompt += fmt.Sprintf("\nCheck %s subagent purposes before delegation. Use --all to explain missing purposes and --count N to compare N concurrent starts under one parent with configured limits. Report conflicts before starting. Use subagent start --purpose-id ID even with --model or --provider. If no purposes are configured, use --template NAME alone. Omitting the ID skips purpose parents and limits. Do not switch to a direct template to evade a conflict. Use --work-id ID for reassignments. Review members work together. Main and lead sessions can request independent reviews in parallel.", cli)
 	}
 	if cli := s.ChildCommand; cli != "" {
 		if !LiteralCLI(cli) {
@@ -350,10 +359,10 @@ func workPrompt(s SubagentCLI, monitor string) string {
 		if s.Binary == "" {
 			return ""
 		}
-		return fmt.Sprintf("\n\nDelegate with Unreal's SubagentStart through Bash. Templates: %s.\n", strings.Join(s.Templates, ", ")) + delegation.Guidance + "\n" + roleCommands(s.Binary, monitor)
+		return fmt.Sprintf("\n\nDelegate with Unreal's SubagentStart through Bash. Templates: %s.\n", strings.Join(s.Templates, ", ")) + delegation.Guidance + "\n" + roleCommands(s, monitor)
 	}
 	if s.Binary == "" {
-		return "\n\nUse Unreal's SubagentStart for all delegation. If the requested role is unavailable, report the connection problem. Check /login, then run /model refresh after signing in."
+		return "\n\nUse Unreal's SubagentStart for all delegation. If the requested role is unavailable, report the connection problem. Check the provider ID first. For authentication errors, use /login and run /model refresh after signing in."
 	}
 	cli := s.Binary
 	if !LiteralCLI(cli) {
@@ -378,11 +387,11 @@ func workPrompt(s SubagentCLI, monitor string) string {
 		delegation.Guidance+"\n"+
 		"Set --title to a one-line title for the child view, or put the title on the first line of the task text.\n"+
 		"Always use the command path shown below, including after an update; ignore versioned command paths in older messages. Run these commands with Bash exactly in these forms. Unreal Agent approves them itself in every permission mode, Read Only included; the children follow the mode, so in Read Only they read files and run read-only commands such as git log, git show or rg, which is enough for investigations:\n"+
-		"- Start the lead with %[1]s subagent start --template lead <<'EOF' (task instructions, then EOF). The command accepts optional --title, --purpose, --inputs, --outputs, --verification and --acceptance-criteria, and --task for free text. The harness fills the launch conditions and report guidance and prints the brief the child receives.\n"+
+		"- Start the lead with %[1]s subagent start %[8]s <<'EOF' (task instructions, then EOF). The command accepts optional --title, --purpose, --inputs, --outputs, --verification and --acceptance-criteria, and --task for free text. The harness fills the launch conditions and report guidance and prints the brief the child receives.\n"+
 		"- "+machineCheckGuidance+"\n"+
 		"- Answer a child's approval request: %[1]s subagent approve HANDLE REQUEST allow|deny. Children ask you instead of the user.\n"+
 		"- Send more instructions or answers: %[1]s subagent send HANDLE <<'EOF' (text, then EOF). Stop a child: %[1]s subagent cancel HANDLE. Active children and ended counts: %[1]s subagent list; all children: %[1]s subagent list --all. The ended notice includes the completion report. Use %[1]s subagent show HANDLE to reread it, with --task for the brief. Optionally record your assessment: %[1]s subagent review HANDLE accept|reject [--reason TEXT] (reason optional, for /analyze). After a child ends, use %[1]s subagent continue HANDLE <<'EOF' (instructions, then EOF) only for same-scope rework, re-review or a missing Finish. Start a new child for different work. Do not use wait unless you know the result will arrive within tens of seconds; use at most --timeout 60s: %[1]s subagent wait HANDLE --timeout 60s.\n"+
-		"Templates: %[2]s.%[6]s", cli, strings.Join(s.Templates, ", "), m.Family, m.Lead, collector, overrides, sentence(monitor))
+		"Templates: %[2]s.%[6]s", cli, strings.Join(s.Templates, ", "), m.Family, m.Lead, collector, overrides, sentence(monitor), startExample(s, "lead"))
 	if m.Family == "GPT" {
 		if s.LeadModel != "" {
 			prompt = strings.ReplaceAll(prompt, "gpt-6.2-sol", s.LeadModel)
@@ -406,22 +415,27 @@ func rolePrompt(s SubagentCLI, monitor string) string {
 	if cli != "" && !LiteralCLI(cli) {
 		cli = "'" + cli + "'"
 	}
+	unavailable := false
 	for _, role := range s.RoleChoices {
 		fmt.Fprintf(&p, "- %s: %s · %s", role.Role, role.Provider, role.Model)
 		if role.Effort != "" {
 			fmt.Fprintf(&p, " · %s effort", role.Effort)
 		}
 		if !role.Available {
-			p.WriteString(" · unavailable; report provider_unavailable for this role. Use /login for recovery and /model refresh after signing in. Change providers only on the user's instruction.\n")
+			unavailable = true
+			p.WriteString(" · unavailable (provider_unavailable)\n")
 		} else if s.ChildCommand == "" && role.Role != "lead" {
 			fmt.Fprintf(&p, " · Templates: %s. Use these through a lead.\n", strings.Join(role.Templates, ", "))
 		} else {
-			fmt.Fprintf(&p, " · Templates: %s. Start with %s subagent start --template %s <<'EOF' (task instructions, then EOF).", strings.Join(role.Templates, ", "), cli, role.Templates[0])
+			fmt.Fprintf(&p, " · Templates: %s. Start with %s subagent start %s <<'EOF' (task instructions, then EOF).", strings.Join(role.Templates, ", "), cli, startExample(s, role.Templates[0]))
 			if role.Provider == "openai-codex" {
 				p.WriteString(" For this role only, --model ID and --effort LEVEL may override the template.")
 			}
 			p.WriteByte('\n')
 		}
+	}
+	if unavailable {
+		p.WriteString("Report unavailable roles and check the provider ID first. For authentication errors, use /login and run /model refresh after signing in. Change providers only on the user's instruction.\n")
 	}
 	p.WriteString("Use lead for implementation ownership, workers for hands-on implementation, investigation and tests, and collector for URL/API retrieval, CI/log checks, file searches and extraction, read-only git summaries and document summaries. Roles may use different providers; do not assume the lead's workers use its provider or model.\n")
 	if s.ChildCommand == "" {
@@ -430,18 +444,30 @@ func rolePrompt(s SubagentCLI, monitor string) string {
 	if cli != "" {
 		p.WriteString("For Unreal children, start accepts optional --title, --purpose, --inputs, --outputs, --verification and --acceptance-criteria. Task instructions can go in --task or a quoted heredoc. The command prints the brief the child receives. The ended notice includes the completion report.\n")
 		fmt.Fprintf(&p, "Optionally record your assessment with %s subagent review HANDLE accept|reject [--reason TEXT]; reason is optional. This supports /analyze. Reuse the task title for rework, and report how you verified the result.\n", cli)
-		p.WriteString(roleCommands(s.Binary, monitor))
+		p.WriteString(roleCommands(s, monitor))
 	}
 	return p.String()
 }
 
-func roleCommands(cli, monitor string) string {
+// Keep the examples consistent with purpose discovery, including for leads.
+func startExample(s SubagentCLI, template string) string {
+	if s.PurposeCommand != "" {
+		if template == "NAME" {
+			return "--purpose-id ID"
+		}
+		return "--template " + template + " --purpose-id ID"
+	}
+	return "--template " + template
+}
+
+func roleCommands(s SubagentCLI, monitor string) string {
+	cli := s.Binary
 	if !LiteralCLI(cli) {
 		cli = "'" + cli + "'"
 	}
-	return fmt.Sprintf("Use exactly %[1]s subagent for Unreal children. Start with %[1]s subagent start --template NAME <<'EOF' (task instructions, then EOF). Use --model ID to choose a model for this start, --provider ID when the model has multiple connections, and --effort LEVEL to set its reasoning effort. Begin each task with a one-line title. Continue independent work while children run. Their questions, approval requests and reports arrive at your next tool-batch boundary or wake you when idle. %[2]sDo not wait unless the result is due within tens of seconds. Use at most --timeout 60s.\n"+
+	return fmt.Sprintf("Use exactly %[1]s subagent for Unreal children. Start with %[1]s subagent start %[3]s <<'EOF' (task instructions, then EOF). Use --model ID to choose a model for this start, --provider ID when the model has multiple connections, and --effort LEVEL to set its reasoning effort. Begin each task with a one-line title. Continue independent work while children run. Their questions, approval requests and reports arrive at your next tool-batch boundary or wake you when idle. %[2]sDo not wait unless the result is due within tens of seconds. Use at most --timeout 60s.\n"+
 		machineCheckGuidance+"\n"+
-		"Answer child approvals with %[1]s subagent approve HANDLE REQUEST allow|deny. Send instructions with %[1]s subagent send HANDLE <<'EOF' (text, then EOF). After a child ends, use %[1]s subagent continue HANDLE <<'EOF' (instructions, then EOF) only for same-scope rework, re-review or a missing Finish. Start a new child for different work. Inspect with %[1]s subagent list or %[1]s subagent show HANDLE. Cancel with %[1]s subagent cancel HANDLE. Children follow the Session's permission mode and ask you for approvals.\n", cli, sentence(monitor))
+		"Answer child approvals with %[1]s subagent approve HANDLE REQUEST allow|deny. Send instructions with %[1]s subagent send HANDLE <<'EOF' (text, then EOF). After a child ends, use %[1]s subagent continue HANDLE <<'EOF' (instructions, then EOF) only for same-scope rework, re-review or a missing Finish. Start a new child for different work. Inspect with %[1]s subagent list or %[1]s subagent show HANDLE. Cancel with %[1]s subagent cancel HANDLE. Children follow the Session's permission mode and ask you for approvals.\n", cli, sentence(monitor), startExample(s, "NAME"))
 }
 
 func LiteralCLI(path string) bool {

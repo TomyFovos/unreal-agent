@@ -39,6 +39,10 @@
 
 ## エージェントからの利用
 
+ユーザーが指定した互換 API で子を起動する場合は、Session 内の `unreal-agent subagent providers` または SubagentStart の `{"action":"providers","template":"*"}` で接続を確認します。接続名から ID を推測せず、一覧にある接続 ID とモデル ID をそのまま `--provider` と `--model` に渡します。モデル ID 内の `/` も含めます。Chat Completions では `--effort` を省きます。
+
+一覧の確認では推論を行いません。登録されていても利用枠や接続状態によっては起動できません。自動切替の許可は上記の候補設定で管理します。
+
 委譲コマンドを使える Session で用途を列挙し、`review` を一覧の有効な用途 ID に置き換えます。
 
 ```sh

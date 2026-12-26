@@ -30,7 +30,7 @@ func TestModelEffortPickerOmitsUltraAndSelectsLegacyMax(t *testing.T) {
 	}
 	frame := RenderFrame(Snapshot{ID: "legacy", Connected: true, Running: true, Selection: &current}, UIState{Theme: Theme{Plain: true}}, 100, 24)
 	header := frame.Lines[0]
-	if strings.Contains(header, "ultra") || !strings.Contains(header, "GPT-6.1 Sol · max") {
+	if strings.Contains(header, "ultra") || !strings.Contains(header, "GPT-6.1 Sol/max") {
 		t.Fatal("legacy selection header", header)
 	}
 	if c.Models[0].Efforts[0] != "ultra" {
@@ -76,7 +76,7 @@ func TestModelPickerEffortsScrollingFallbackAndBottom(t *testing.T) {
 			u := UIState{Picker: p, Theme: theme}
 			f := RenderFrame(Snapshot{ID: "test", Connected: true, Running: true, Selection: current}, u, size[0], size[1])
 			text := strings.Join(f.Lines, "\n")
-			if !strings.Contains(text, "Model 11") || f.CursorY != size[1]-2 || !f.HideCursor || strings.Contains(text, "Ask, or type") {
+			if !strings.Contains(text, "Model 11") || f.CursorY != size[1]-2 || !f.HideCursor || strings.Contains(text, "Input or /") {
 				t.Fatal(size, text)
 			}
 			for _, line := range f.Lines {
@@ -87,7 +87,7 @@ func TestModelPickerEffortsScrollingFallbackAndBottom(t *testing.T) {
 		}
 	}
 	fallback := modelPicker(modelcatalog.Catalog{}, current)
-	if len(fallback.Options) != 1 || !strings.Contains(fallback.Hint, "catalog unavailable") || fallback.effort(current).Options[0] != "medium" {
+	if len(fallback.Options) != 1 || !strings.Contains(fallback.Hint, "一覧を取得できない") || fallback.effort(current).Options[0] != "medium" {
 		t.Fatal(fallback)
 	}
 	var d Decoder
@@ -114,7 +114,7 @@ func TestAnalysisViewsResponsiveSanitizedScrolledAndCurrentHeader(t *testing.T) 
 			for _, view := range analysis.Views[:len(analysis.Views)-1] {
 				u := UIState{Theme: theme, analysis: readyAnalysis(r, view, theme, size[0])}
 				f := RenderFrame(s, u, size[0], size[1])
-				if len(f.Lines) != size[1] || f.CursorY != size[1]-1 || strings.Contains(f.Lines[len(f.Lines)-2], "Ask") {
+				if len(f.Lines) != size[1] || f.CursorY != size[1]-1 || strings.Contains(f.Lines[len(f.Lines)-2], "Input or /") {
 					t.Fatal("analysis escaped the full-screen viewport", size, view)
 				}
 				for _, line := range f.Lines {
@@ -143,7 +143,7 @@ func TestAnalysisViewsResponsiveSanitizedScrolledAndCurrentHeader(t *testing.T) 
 		}
 	}
 	header := RenderFrame(s, UIState{Theme: Theme{Plain: true}}, 80, 24).Lines[0]
-	if !strings.Contains(header, "GPT-6.1 Sol · medium") {
+	if !strings.Contains(header, "GPT-6.1 Sol/medium") {
 		t.Fatal("current selection missing from standard header", header)
 	}
 	if header := RenderFrame(s, UIState{Theme: Theme{Plain: true}}, 44, 14).Lines[0]; strings.Contains(header, "GPT-6.1 Sol") {
@@ -154,7 +154,7 @@ func TestAnalysisViewsResponsiveSanitizedScrolledAndCurrentHeader(t *testing.T) 
 func TestOptionalEffortChoiceHasReadableLabelAndKeepsWireValue(t *testing.T) {
 	catalog := modelcatalog.Catalog{Available: true, Models: []modelcatalog.Model{{ID: "gpt-test", Name: "GPT test", Efforts: []llm.ReasoningEffort{"", "low", "max"}}}}
 	picker := modelPicker(catalog, nil).effort(nil)
-	if len(picker.Options) != 3 || picker.Options[0] != "No effort parameter" || picker.selectedEffort() != "" {
+	if len(picker.Options) != 3 || picker.Options[0] != "指定なし" || picker.selectedEffort() != "" {
 		t.Fatal("optional effort not displayed or preserved", picker.Options, picker.selectedEffort())
 	}
 	picker.Selection = 2

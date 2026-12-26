@@ -209,7 +209,7 @@ func withParentSubagents(c agentrunner.RuntimeConfig, configured map[string]chil
 	if c.BuiltinSubagents {
 		c.ChildPurposes = models.childPurposes
 	}
-	execution := subagent.Config{Purposes: c.ChildPurposes, Directory: directory, MaxActiveChildren: c.MaxActiveChildren, Binary: binary, Arguments: arguments, ContextFile: c.ContextFile, Environment: childEnvironment(c), Templates: templates, ResolveRuntime: resolve, ValidateTemplate: childTemplateValidator(c)}
+	execution := subagent.Config{Purposes: c.ChildPurposes, DescribeProviders: c.DescribeChildProviders, Directory: directory, MaxActiveChildren: c.MaxActiveChildren, Binary: binary, Arguments: arguments, ContextFile: c.ContextFile, Environment: childEnvironment(c), Templates: templates, ResolveRuntime: resolve, ValidateTemplate: childTemplateValidator(c)}
 	c.ControlTools = true
 	c.ResolveChildRuntime = resolve
 	c.NewTools = withSubagentTools(c.NewTools, execution, c.Identity.DisallowedTools)

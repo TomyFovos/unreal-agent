@@ -22,11 +22,11 @@ New workspaces start in **Read Only** mode by default. Whenever you change the m
 
 When in **Ask for Approval** mode:
 
-1. If an agent requests a file edit or privileged command, an attention banner appears above the input bar (or open `/permissions` directly).
-2. Review the displayed tool name, command, or file target.
-3. Select **Allow** (focused by default) or **Deny**.
+1. Review the requested tool, command or file in the bottom panel.
+2. Select **Allow once** (the default) or **Deny**, then press Enter. When the scope can be identified, you can also allow the same operation for this conversation and its descendants.
+3. Esc closes the panel without deciding. Click the count in the header, press F8 or open `/permissions` to return.
 
-If the target changes or disappears while the confirmation is open, the TUI returns you to the list or asks you to review it again. Open `/permissions` and select the pending operation again. The previous decision is never applied to a replacement request.
+A decision cannot carry over to a replacement request. The center dialog handles conversational questions separately from tool permissions.
 
 ### Approval Lifecycle Rules
 

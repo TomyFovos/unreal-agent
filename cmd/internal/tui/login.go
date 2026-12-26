@@ -46,11 +46,13 @@ const (
 	loginName
 	loginKey
 	loginManage
+	loginDelete
 	loginList
 	loginManual
 )
 
 type loginFlow struct {
+	manual             bool
 	stage              loginStage
 	choices            []string
 	profiles           []provider.Compatible
@@ -58,13 +60,15 @@ type loginFlow struct {
 	picker, menu, back *Picker
 	field              Editor
 	newProfile         bool
+	removable          bool
 	secret             credential.Secret
 	models             loginModels
 }
 
 func newLogin(store ConnectionStore) *loginFlow {
-	f := &loginFlow{picker: &Picker{Kind: "login", Title: "ログインと接続設定", Hint: "↑↓ 選択　Enter 決定　Esc 閉じる"}}
+	f := &loginFlow{picker: &Picker{Kind: "login", Title: "ログインと接続設定"}}
 	f.menu = f.picker
+	_, f.removable = store.(connectionRemover)
 	add := func(id, name string) {
 		f.choices = append(f.choices, id)
 		f.picker.Options = append(f.picker.Options, name)
@@ -83,8 +87,27 @@ func newLogin(store ConnectionStore) *loginFlow {
 		}
 		f.profiles = profiles
 		for _, p := range profiles {
-			add("existing", SafeText(p.Name)+"　·　モデル管理・キー変更")
+			label := SafeText(p.Name) + "　·　モデル管理・キー変更"
+			if f.removable {
+				label += "・削除"
+			}
+			add("existing", label)
 		}
+	}
+	return f
+}
+
+// manualLogin is reachable by direct command only. Keys still go
+// through the private editor, never the chat or command line.
+func manualLogin(store ConnectionStore) *loginFlow {
+	f := newLogin(store)
+	f.manual = true
+	f.picker.Title = "モデル ID を手動で追加"
+	f.choices = []string{addCompatible}
+	f.picker.Options = []string{"＋ その他の互換サービス　·　接続を追加"}
+	for _, p := range f.profiles {
+		f.choices = append(f.choices, "existing")
+		f.picker.Options = append(f.picker.Options, SafeText(p.Name))
 	}
 	return f
 }
@@ -97,7 +120,7 @@ func (f *loginFlow) reset() {
 func (f *loginFlow) show(stage loginStage) {
 	f.field.Clear()
 	f.stage = stage
-	p := &Picker{Kind: "login", Hint: "Enter 次へ　Esc 戻る"}
+	p := &Picker{Kind: "login", keys: advanceKeys}
 	switch stage {
 	case loginMenu:
 		f.reset()
@@ -114,29 +137,41 @@ func (f *loginFlow) show(stage loginStage) {
 			f.field.Apply(Key{Name: "selectall"})
 		}
 	case loginName:
-		p.Title = "接続名　·　/model に表示する名前"
+		p.Title = "接続先の表示名　·　/model に表示する名前"
 		p.Instructions = []string{SafeText(f.profile.BaseURL)}
 		f.field.replace(f.profile.Name)
 		f.field.Apply(Key{Name: "selectall"})
 	case loginKey:
 		p.Title = "OpenCode Go　·　API キー"
 		p.Footer = []string{"OpenCode 側の Extra Usage がオンの場合、上限超過分は従量課金です。"}
-		p.Hint = "Enter 保存　Esc 戻る　·　キーは表示されません"
+		p.Hint = "キーは表示されません"
+		p.keys = confirmKeys
 		if f.profile != nil {
 			p.Title = SafeText(f.profile.Name) + "　·　API キー"
 			p.Instructions = []string{"送信先　" + SafeText(f.profile.BaseURL)}
 			p.Footer = []string{"選択した接続先の料金が適用されます。"}
 			if f.newProfile {
-				p.Hint = "Enter モデル一覧を取得　Esc 戻る　·　キーは表示されません"
+				p.keys = advanceKeys
 			}
 		}
 	case loginManage:
 		p.Title = SafeText(f.profile.Name) + "　·　接続設定"
 		p.Instructions = []string{SafeText(f.profile.BaseURL)}
 		p.Options = []string{"モデル一覧・更新", "API キーを変更"}
+		if f.removable {
+			p.Options = append(p.Options, "接続先を削除")
+		}
+	case loginDelete:
+		p.Title = "接続先削除確認"
+		p.Instructions = []string{SafeText(f.profile.Name) + "　·　" + SafeText(f.profile.BaseURL),
+			"この端末の専用 API キー、モデル一覧、接続先の印も削除します。",
+			"使用中、または候補に設定している接続先は削除できません。"}
+		p.Options = []string{"取消", "削除する"}
+		p.keys = confirmKeys
 	case loginManual:
 		p.Title = SafeText(f.profile.Name) + "　·　モデル ID を手動で追加"
-		p.Hint = "複数はカンマ区切り　Enter 登録　Esc 戻る"
+		p.Hint = "複数はカンマ区切り"
+		p.keys = confirmKeys
 	case loginList:
 		f.drawCatalog()
 		return
@@ -177,7 +212,11 @@ func (f *loginFlow) choose(id string) string {
 	case "existing":
 		i := f.picker.Selection - (len(f.choices) - len(f.profiles))
 		f.profile = &f.profiles[i]
-		f.show(loginManage)
+		if f.manual {
+			f.show(loginManual)
+		} else {
+			f.show(loginManage)
+		}
 	default:
 		return id
 	}
@@ -244,7 +283,12 @@ func (f *loginFlow) previous() string {
 			f.show(loginManage)
 		}
 	case loginManual:
-		f.show(loginList)
+		if f.newProfile {
+			f.secret = credential.Secret{}
+			f.show(loginKey)
+		} else {
+			f.show(loginMenu)
+		}
 	case loginKey:
 		if f.newProfile {
 			f.show(loginName)
@@ -257,6 +301,9 @@ func (f *loginFlow) previous() string {
 		}
 	case loginName:
 		f.show(loginURL)
+	case loginDelete:
+		f.show(loginManage)
+		f.picker.Selection = 2
 	case loginURL, loginManage:
 		if f.back != nil {
 			return "cancel"
@@ -281,7 +328,7 @@ func (f *loginFlow) key(ctx context.Context, k Key, store ConnectionStore) (stri
 	if f.stage == loginList {
 		return f.catalogKey(ctx, k, store)
 	}
-	if f.stage == loginMenu || f.stage == loginManage {
+	if f.stage == loginMenu || f.stage == loginManage || f.stage == loginDelete {
 		if k.Paste {
 			return "", nil
 		}
@@ -294,7 +341,16 @@ func (f *loginFlow) key(ctx context.Context, k Key, store ConnectionStore) (stri
 			if f.stage == loginMenu {
 				return f.choose(f.choices[f.picker.Selection]), nil
 			}
-			if f.picker.Selection == 1 {
+			if f.stage == loginDelete {
+				if f.picker.Selection == 1 {
+					f.picker.Selection = 0
+					return "delete", nil
+				}
+				return f.previous(), nil
+			}
+			if f.picker.Selection == 2 && f.removable {
+				f.show(loginDelete)
+			} else if f.picker.Selection == 1 {
 				f.show(loginKey)
 			} else {
 				f.openCatalog(store)
@@ -335,7 +391,7 @@ func (f *loginFlow) key(ctx context.Context, k Key, store ConnectionStore) (stri
 			if strings.EqualFold(old.Name, text) {
 				f.field.Apply(Key{Name: "selectall"})
 				f.renderField()
-				return "", errors.New("使用中の名前です。別名を入力するか、接続一覧からキーを変更してください")
+				return "", errors.New("この表示名は使用中です。別の名前を入力するか、APIキーを変更する場合は登録済みの接続先を選んでください。")
 			}
 		}
 		check := *f.profile
@@ -356,6 +412,10 @@ func (f *loginFlow) key(ctx context.Context, k Key, store ConnectionStore) (stri
 		}
 		if f.newProfile {
 			f.secret = credential.NewSecret(text)
+			if f.manual {
+				f.show(loginManual)
+				return "", nil
+			}
 			f.models = loginModels{}
 			f.show(loginList)
 			return f.beginFetch(store)

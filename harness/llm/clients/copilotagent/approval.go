@@ -96,8 +96,10 @@ func (a *approver) decide(ctx context.Context, request permissionRequestedData) 
 	name, scope := a.approvalSubject(r)
 	readOnly := r.Kind == kindRead && a.readAllowed(r.Path) || r.Kind == kindShell && permission.ReadOnlyCommand(r.FullCommandText)
 	id := "copilot:" + first(r.ToolCallID, request.RequestID, uuid.New().String())
-	// The controller always answers, including when ctx ends, so the permit is
-	// never left unreleased.
+	// Leave RememberKey empty: permission.requested folds create, edit and
+	// apply_patch into "write"; a label inferred from file existence is not
+	// an execution plan. Shell requests also lack the actual cwd and shell.
+	// approvedShell above is local to the very same tool call.
 	permit := <-controller.Request(ctx, permission.Request{ID: id, Tool: name, Scope: scope, Privileged: !readOnly, ReadOnlyCommand: readOnly})
 	permit.Release()
 	if permit.Denial == nil {

@@ -86,6 +86,11 @@ func NewClient(config Config) (*Client, error) {
 	return &Client{Adapter: adapter, remote: remote, key: config.APIKey}, nil
 }
 
+// Reply uses the same model translation and usage accounting as Respond.
+func (client *Client) Reply(ctx context.Context, req llm.ReplyRequest) (llm.ReplyResult, error) {
+	return responsesapi.ReplyOnce(ctx, client, req)
+}
+
 func (client *Client) Close() error {
 	return client.remote.Close()
 }

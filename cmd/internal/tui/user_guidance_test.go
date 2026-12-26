@@ -94,7 +94,7 @@ func TestFailureGuidanceKeepsDetailsInAnalysis(t *testing.T) {
 func TestPermissionPickerExplainsModesAndHidesIdentifiers(t *testing.T) {
 	s := Snapshot{ID: "internal-session", Permissions: permission.ModeSnapshot{Enabled: true, Mode: permission.Ask, Pending: []permission.Pending{{ID: "internal-operation", Tool: "Bash", Scope: "go test ./..."}}}}
 	p := permissionPicker(s)
-	for i, want := range []string{"読むだけ", "書き込みと実行の前に確認", "確認なし。OS の隔離ではありません", "go test ./..."} {
+	for i, want := range []string{"Read Only · 読み取り操作のみ許可", "Ask · 書き込みや一部の実行前に確認", "Full Access · 許可された範囲で確認なしに実行", "go test ./..."} {
 		if !strings.Contains(p.Options[i], want) {
 			t.Fatal(p.Options)
 		}
@@ -173,12 +173,12 @@ func TestFailedTurnIsVisibleWhileSessionKeepsRunning(t *testing.T) {
 	}
 }
 
-func TestCacheGaugeKeepsTwoDecimalPlaces(t *testing.T) {
+func TestCacheGaugeRoundsToOneDecimalPlace(t *testing.T) {
 	s, u := idleSnapshot(), plainUI()
 	s = statsFixture("openai-codex")
 	s.Replies.Input, s.Replies.Read = 10000, 9837
 	text := statisticsBar(s, u, makeLayout(160, 40)).plain()
-	if !strings.Contains(text, "キャッシュヒット ▕██████████▏98.37%") || strings.Contains(text, "cache ") {
+	if !strings.Contains(text, "キャッシュヒット █████████▉  98.4%") || strings.Contains(text, "cache ") {
 		t.Fatal(text)
 	}
 }
