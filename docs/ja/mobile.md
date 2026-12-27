@@ -7,7 +7,7 @@
 ## コマンド一覧
 
 ```bash
-unreal-mobile [--port <n>] [--tailscale <名前>]
+unreal-mobile [--port <n>] [--tailscale <名前>] [--apns-key-id <ID> --apns-team-id <ID> --apns-key-file <パス>]
 unreal-mobile pair [--url <URL>]
 unreal-mobile devices
 unreal-mobile revoke <id>
@@ -37,6 +37,37 @@ Linux・macOS の両方で Tailscale 経由の常駐起動を登録できます�
   tailnet の URL を取得した上で `~/Library/LaunchAgents/unreal-agent-mobile.plist` を作成し、`launchctl` で登録・起動して 10 分有効なペアリングコードを表示します。ログは `~/Library/Logs/unreal-agent-mobile.log` に出力されます。
 
 `uninstall` は自動起動の登録だけを解除・削除し、Tailscale の状態とペアリング済み端末は保持します。
+
+## プッシュ通知（APNs）
+
+iPhone アプリを閉じているときも、応答の完了、承認待ち、`【要確認】`、エラーを Apple Push Notification service（APNs）で知らせます。通知に載るのは会話名、会話の ID、上の種類を示す短い文だけで、会話の本文は送りません。
+
+設定には、Apple Developer で作成した APNs 用の `.p8` 秘密鍵、その Key ID、Team ID が必要です。
+
+1. `.p8` を作業ディレクトリやリポジトリの外に置き、自分だけが読めるようにします。
+   ```bash
+   install -d -m 700 ~/.config/unreal-agent-mobile
+   install -m 600 <ダウンロードした .p8> ~/.config/unreal-agent-mobile/apns.p8
+   ```
+2. `~/.local/state/unreal-agent-mobile/apns.json` を作り、権限を `0600` にします（`chmod 600`）。`keyFile` は絶対パスで書きます。`~` は展開されません。
+   ```json
+   {"keyId": "ABCDE12345", "teamId": "TEAM123456", "keyFile": "/Users/you/.config/unreal-agent-mobile/apns.p8"}
+   ```
+3. ブリッジを再起動します。`setup` で登録した常駐ブリッジも、この設定ファイルを読みます。
+
+設定は次の順に探し、最初に見つかった 1 か所だけを使います。項目ごとに組み合わせることはありません。
+
+| 順位 | 設定元 | 項目 | 不足や誤りがあるとき |
+| --- | --- | --- | --- |
+| 1 | 起動時の引数 | `--apns-key-id`、`--apns-team-id`、`--apns-key-file` | エラーで終了 |
+| 2 | 環境変数 | `UNREAL_MOBILE_APNS_KEY_ID`、`UNREAL_MOBILE_APNS_TEAM_ID`、`UNREAL_MOBILE_APNS_KEY_FILE` | 警告を出し、プッシュ通知なしで起動 |
+| 3 | `apns.json` | `keyId`、`teamId`、`keyFile` | 警告を出し、プッシュ通知なしで起動 |
+
+- **未設定のとき:** ブリッジは今までどおり動きます。iPhone からの登録は保存しますが、送信はしません。後から設定して再起動すると、保存済みの登録へ送り始めます。
+- **以前のブリッジから更新したとき:** プッシュ通知に未対応のブリッジへ接続していた iPhone アプリは、登録の送信をやめています。更新後に一度アプリを終了し、開き直してください。
+- **登録の解除:** `revoke <id>` で端末を無効にすると、プッシュ通知の登録も消えます。APNs が無効と返した登録は自動で消えます。
+- **複数のブリッジ:** 同じホームディレクトリで送信するのは、先に起動した 1 つだけです。iPhone は、そのブリッジに接続してください。
+- **Docker Sandbox:** 既定では対象外です。Sandbox 内のブリッジからの送信は確認していません。
 
 ## Docker Sandbox で使うとき
 

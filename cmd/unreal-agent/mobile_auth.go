@@ -39,10 +39,26 @@ type mobilePairing struct {
 
 // mobileDevice is one paired device stored in devices.json (3.2).
 type mobileDevice struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	TokenHash string    `json:"tokenHash"`
-	PairedAt  time.Time `json:"pairedAt"`
+	ID        string           `json:"id"`
+	Name      string           `json:"name"`
+	TokenHash string           `json:"tokenHash"`
+	PairedAt  time.Time        `json:"pairedAt"`
+	PushToken *mobilePushToken `json:"pushToken,omitempty"`
+}
+
+// mobilePushToken is the push registration of one device. RegisteredAt
+// is the Unix time in milliseconds when the app registered it.
+type mobilePushToken struct {
+	Token        string `json:"token"`
+	Environment  string `json:"environment"`
+	BundleID     string `json:"bundleId"`
+	RegisteredAt int64  `json:"registeredAt,omitzero"`
+}
+
+// same reports whether both registrations address the same app installation,
+// ignoring when the device registered it.
+func (p mobilePushToken) same(other mobilePushToken) bool {
+	return p.Token == other.Token && p.Environment == other.Environment && p.BundleID == other.BundleID
 }
 
 // mobileState is the content of the state directory (3.2).
@@ -165,7 +181,8 @@ func (a mobileAuth) mobileLoadState() (mobileState, error) {
 	if found {
 		var devices mobileDevicesFile
 		if err = json.Unmarshal(data, &devices); err != nil {
-			return mobileState{}, fmt.Errorf("mobile state file devices.json is not valid JSON: %w", err)
+			// json/v2 errors quote input, which may now hold a push token.
+			return mobileState{}, errors.New("mobile state file devices.json is not valid JSON")
 		}
 		state.Devices = devices.Devices
 	}

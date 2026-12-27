@@ -141,6 +141,8 @@ type mobileBridge struct {
 	// 3.1: the watch of GET /notifications, running only while one is
 	// connected.
 	notify *mobileNotifier
+	// The sender of push notifications; nil unless startAPNs started it.
+	apns *mobileAPNs
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -227,6 +229,9 @@ func (b *mobileBridge) keepView(target mobileTarget, client *gateway.Client) *mo
 // keep running (7.2).
 func (b *mobileBridge) close() {
 	b.cancel()
+	if b.apns != nil {
+		b.apns.close()
+	}
 	b.mu.Lock()
 	views, clients := maps.Clone(b.views), maps.Clone(b.clients)
 	b.mu.Unlock()
@@ -251,7 +256,7 @@ type mobileTailnet interface {
 const mobileNoTailnet = "this build omits Tailscale. Use the loopback bridge or install a Tailscale-enabled build"
 
 // mobileUsage is the one usage line of the command (6.4).
-const mobileUsage = "usage: unreal-agent mobile [--port <n>] [--tailscale <名前>] | unreal-agent mobile pair [--url <URL>] | unreal-agent mobile devices | unreal-agent mobile revoke <id> | unreal-agent mobile setup [--name <名前>] [--port <n>] | unreal-agent mobile uninstall"
+const mobileUsage = "usage: unreal-agent mobile [--port <n>] [--tailscale <名前>] [--apns-key-id <ID> --apns-team-id <ID> --apns-key-file <パス>] | unreal-agent mobile pair [--url <URL>] | unreal-agent mobile devices | unreal-agent mobile revoke <id> | unreal-agent mobile setup [--name <名前>] [--port <n>] | unreal-agent mobile uninstall"
 
 // runMobile serves the mobile bridge on the loopback interface until ctx is
 // canceled. --tailscale also serves it on the tailnet (3.1). The first argument
@@ -315,6 +320,10 @@ func runMobile(ctx context.Context, args []string, output io.Writer) error {
 	port := flags.Int("port", 8787, "loopback port; 0 lets the OS choose")
 	// 3.1: an empty name keeps the bridge off the tailnet.
 	tailscale := flags.String("tailscale", "", "tailnet device name; empty keeps the bridge on loopback only")
+	// The APNs settings; any flag given selects the flag source alone.
+	apnsKeyID := flags.String("apns-key-id", "", "APNs Key ID")
+	apnsTeamID := flags.String("apns-team-id", "", "Apple Team ID")
+	apnsKeyFile := flags.String("apns-key-file", "", "path of the APNs .p8 private key")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -322,6 +331,17 @@ func runMobile(ctx context.Context, args []string, output io.Writer) error {
 		return errors.New(mobileUsage)
 	}
 	home, err := mobileHome(os.Getenv)
+	if err != nil {
+		return err
+	}
+	var apnsFlags *mobileAPNsConfig
+	flags.Visit(func(given *flag.Flag) {
+		switch given.Name {
+		case "apns-key-id", "apns-team-id", "apns-key-file":
+			apnsFlags = &mobileAPNsConfig{KeyID: *apnsKeyID, TeamID: *apnsTeamID, KeyFile: *apnsKeyFile}
+		}
+	})
+	apnsSigner, err := mobileLoadAPNs(home, apnsFlags, os.Getenv, output)
 	if err != nil {
 		return err
 	}
@@ -338,6 +358,9 @@ func runMobile(ctx context.Context, args []string, output io.Writer) error {
 	bridge := newMobileBridge(home, output)
 	defer bridge.close()
 	auth := mobileAuthFor(home)
+	if apnsSigner != nil {
+		bridge.startAPNs(newMobileAPNs(bridge, auth, apnsSigner))
+	}
 	server := &http.Server{Handler: mobileGuard{auth: auth, bridge: bridge, output: output}}
 	// 3.3: the one server serves the loopback listen and, with --tailscale, the
 	// tailnet listen too.
@@ -457,6 +480,10 @@ func (b *mobileBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b.serveNotifications(w, r)
+		return
+	}
+	if r.URL.Path == "/notifications/push-token" {
+		b.servePushToken(w, r)
 		return
 	}
 	if r.URL.Path == "/commands" {
