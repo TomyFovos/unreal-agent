@@ -3,6 +3,7 @@ package viewer
 import (
 	"context"
 	"encoding/json/v2"
+	"hash/crc32"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -102,11 +103,63 @@ type subscriptionTree struct {
 	scan    uint64
 	latest  llm.SubscriptionObservations
 	dirty   bool
+
+	// Keep archived records hot while a continuation is in flight. A child
+	// can have several receipts in the same (unordered) parent update.
+	resumed  map[session.ID]map[operation.ID]bool
+	lastScan time.Time
+}
+
+func (r *subscriptionTree) apply(starts *subagent.SubscriptionChildStarts, parent session.ID, op operation.Operation) {
+	changed, child := starts.ApplyWithContinuation(parent, op)
+	if changed {
+		r.dirty = true
+	}
+	if child == "" {
+		return
+	}
+	if r.resumed == nil {
+		r.resumed = make(map[session.ID]map[operation.ID]bool)
+	}
+	open := r.resumed[child]
+	if terminal(op.Status) {
+		delete(open, op.ID)
+	} else {
+		if open == nil {
+			open = make(map[operation.ID]bool)
+		}
+		open[op.ID] = true
+	}
+	// An empty set still requests a final read. Even a continuation which
+	// started and ended between two scans can have changed its window.
+	r.resumed[child] = open
+}
+
+// The Host schedules one scan per second. Spread cold record checks across
+// scans by stable ID, so a changing breadth-first order cannot starve a child.
+// A missed notification or an external file replacement still gets checked.
+const subscriptionAuditScans = 16
+
+func (r *subscriptionTree) check(ctx context.Context, n *subscriptionNode, all bool) {
+	open, resumed := r.resumed[n.id]
+	if !all && !resumed && n.summarized && n.cursor.Archived() && !n.unreadable &&
+		uint64(crc32.ChecksumIEEE([]byte(n.id)))%subscriptionAuditScans != r.scan%subscriptionAuditScans {
+		// The merge must use this cached contribution in its original order,
+		// even if some *other* child changed on this scan.
+		n.scan = r.scan
+		return
+	}
+	r.refresh(ctx, n)
+	if resumed && len(open) == 0 && ctx.Err() == nil {
+		delete(r.resumed, n.id)
+	}
 }
 
 func (r *subscriptionTree) refresh(ctx context.Context, n *subscriptionNode) {
 	n.scan = r.scan
-	if n.bytes == 0 && r.thaw(n) {
+	// Summaries contain start edges only. If the parent says this child
+	// is running again, replay it once to recover nested continuations.
+	if n.bytes == 0 && len(r.resumed[n.id]) == 0 && r.thaw(n) {
 		// Never read before: projected without opening the archived record.
 		r.dirty = true
 		r.metrics.Subscription().SummaryRead()
@@ -132,9 +185,7 @@ func (r *subscriptionTree) refresh(ctx context.Context, n *subscriptionNode) {
 		n.observe(item)
 	}, func(op operation.Operation) {
 		interpreted++
-		if n.starts.Apply(n.id, op) {
-			r.dirty = true
-		}
+		r.apply(&n.starts, n.id, op)
 	})
 	if changed {
 		r.metrics.Subscription().Miss()
@@ -180,17 +231,18 @@ func (r *subscriptionTree) read(ctx context.Context) (llm.SubscriptionObservatio
 		if op.Type == operation.TypeRemoteJob {
 			interpreted++
 		}
-		if r.root.Apply(r.parent, op) {
-			r.dirty = true
-		}
+		r.apply(&r.root, r.parent, op)
 	}
 	r.metrics.Reinterpreted(interpreted)
+	now := time.Now()
+	all := reset || len(r.checked) <= subscriptionAuditScans || now.Sub(r.lastScan) >= subscriptionAuditScans*time.Second
 	for _, n := range r.checked {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
-		r.refresh(ctx, n)
+		r.check(ctx, n, all)
 	}
+	r.lastScan = now
 	if !r.dirty {
 		return r.latest, context.Cause(ctx)
 	}
@@ -227,7 +279,7 @@ func (r *subscriptionTree) merge(ctx context.Context) (llm.SubscriptionObservati
 			r.byID[id] = n
 		}
 		if n.scan != r.scan {
-			r.refresh(ctx, n)
+			r.check(ctx, n, true)
 		}
 		if !keep[id] {
 			keep[id] = true
@@ -251,6 +303,11 @@ func (r *subscriptionTree) merge(ctx context.Context) (llm.SubscriptionObservati
 				r.metrics.Subscription().ObserveEntries(-1, -n.bytes)
 			}
 			delete(r.byID, id)
+		}
+	}
+	for id := range r.resumed {
+		if !keep[id] {
+			delete(r.resumed, id)
 		}
 	}
 	r.checked, r.latest, r.dirty = checked, latest, false

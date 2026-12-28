@@ -288,6 +288,7 @@ type Session struct {
 	archiveWake          chan struct{}
 	archivedChildren     map[operation.ID]bool
 	operationRevision    uint64
+	remoteLog            remoteOperationLog
 	descendantUsage      *subscriptionProjection
 	descendantChanges    remoteOperationChanges
 	descendantEnded      bool
@@ -989,8 +990,10 @@ func (s *Session) recordOperation(op operation.Operation, receipt sessionstore.S
 			s.remoteOperations = make(map[operation.ID]struct{})
 		}
 		s.remoteOperations[op.ID] = struct{}{}
-	} else {
+		s.remoteLog.mark(op.ID)
+	} else if wasRemote {
 		delete(s.remoteOperations, op.ID)
+		s.remoteLog.reset()
 	}
 	s.descendantChanges.mark(op.ID, wasRemote || isRemote)
 	s.publishMemory()
@@ -1215,6 +1218,7 @@ func (s *Session) rememberOwnedItem(item sessionstore.Item, notify bool) {
 		clear(s.operations)
 		clear(s.terminalOperations)
 		clear(s.remoteOperations)
+		s.remoteLog.reset()
 		clear(s.selectionRequests)
 		clear(s.stopInputs)
 		s.latestOwnedResponse = ""

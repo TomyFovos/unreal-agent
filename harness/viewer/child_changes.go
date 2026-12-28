@@ -102,7 +102,7 @@ const (
 
 // A zero limit is a regular sweep. Between sweeps only notified IDs are
 // eligible. Always rebuild eligibility from current parent/attempt records.
-func (p *Panel) planChildren(now time.Time, limit int) (targets, wanted []session.ID) {
+func (p *Panel) planChildren(_ time.Time, limit int) (targets, wanted []session.ID) {
 	selected := p.client.Model.Selected()
 	p.mu.Lock()
 	visible := p.topologyVisible
@@ -110,11 +110,16 @@ func (p *Panel) planChildren(now time.Time, limit int) (targets, wanted []sessio
 	var candidates []session.ID
 	if visible {
 		_, supportsTree := p.client.Reader.(topologyInspector)
-		for _, r := range p.client.Model.Rows(now) {
-			if (r.ParentID == p.parent || supportsTree && r.Depth > 1) && r.ID != selected && r.ParentRuntime != RuntimeStopped && r.Finish == nil && !terminal(r.ParentOperationStatus) {
+		m := p.client.Model
+		m.mu.Lock()
+		idx := m.rowIndex()
+		for _, i := range idx.eligible {
+			r := &idx.rows[i]
+			if (r.ParentID == p.parent || supportsTree && r.Depth > 1) && r.ID != selected {
 				candidates = append(candidates, r.ID)
 			}
 		}
+		m.mu.Unlock()
 	}
 	return p.scheduleChildren(selected, candidates, limit)
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/session"
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
 	"github.com/unreallabsai/unreal-agent/harness/subagent/machinecheck"
-	"github.com/unreallabsai/unreal-agent/harness/usage"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -941,19 +940,8 @@ func (m *Manager) parentSaw(id operation.ID) bool {
 }
 
 func (m *Manager) startUsage(ctx context.Context) []string {
-	if m.usage != nil {
-		report, err := m.usage.Read(ctx, m.config.Owner.ID, time.Now(), time.Hour)
-		if err == nil {
-			lines := usage.ProviderLines(report.All.ByProvider, report.Allowances)
-			switch {
-			case report.Partial:
-				return append(lines, "Session tree usage partial")
-			case len(lines) > 0:
-				return lines
-			default:
-				return []string{"No recorded model calls in this Session tree."}
-			}
-		}
+	if m.usage == nil {
+		return []string{"Session tree usage unknown"}
 	}
-	return []string{"Session tree usage unknown"}
+	return m.usage.launchUsage(ctx, m.config.Owner.ID, time.Now())
 }

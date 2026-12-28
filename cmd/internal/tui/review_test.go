@@ -51,13 +51,13 @@ func TestReviewAnswerAcrossMessages(t *testing.T) {
 		check("要確認")
 		key(Key{Text: "会話の下書き"}, f8)
 		check("レビュー後に")
-		key(Key{Text: "確認します"}, enter)
+		key(enter, Key{Text: "確認します"}, Key{Name: "enter", CtrlEnter: true})
 		check("会話の下書き")
 		if len(c.inputs) != 2 || c.inputs[0].AnswerTo != "" || c.inputs[1].AnswerTo != "merge" || c.inputs[1].Kind != inbox.InputExternal {
 			t.Fatalf("answer attribution: %+v", c.inputs)
 		}
 		var got string
-		if err := json.Unmarshal(c.inputs[1].Payload, &got); err != nil || !strings.Contains(got, "マージ") || !strings.HasSuffix(got, "レビュー後に確認します") {
+		if err := json.Unmarshal(c.inputs[1].Payload, &got); err != nil || !strings.Contains(got, "マージ") || !strings.HasSuffix(got, "レビュー後に\n確認します") {
 			t.Fatal(got, err)
 		}
 		if strings.Contains(out.text(), "要確認 1件") {
@@ -103,7 +103,7 @@ func TestReviewOpenDuringTypingAndStaleDecision(t *testing.T) {
 		if !strings.Contains(out.text(), b.Text) || len(c.inputs) != 0 {
 			t.Fatal("blank answer submitted")
 		}
-		key(Key{Text: "/stop", Paste: true}, Key{Name: "enter"})
+		key(Key{Text: "/stop", Paste: true}, Key{Name: "enter", CtrlEnter: true})
 		if len(c.inputs) != 1 || c.inputs[0].Kind != inbox.InputExternal || c.inputs[0].AnswerTo != "b" {
 			t.Fatal("answer treated as control")
 		}
@@ -148,7 +148,10 @@ func TestReviewPreservesPickerAndSeparatesPermission(t *testing.T) {
 	}
 	run(badge)
 	run(Key{Name: "enter"})
-	answer := run(Key{Name: "enter"})
+	if got := run(Key{Name: "enter"}); got != nil || !r.open() {
+		t.Fatal("plain Enter answered a selected option")
+	}
+	answer := run(Key{Name: "enter", CtrlEnter: true})
 	if answer == nil || answer.AnswerTo != "q" || !strings.Contains(string(answer.Payload), "マージしてよい") || u.Picker != orig || u.Picker.Selection != 4 {
 		t.Fatalf("reply: %+v, picker: %+v", answer, u.Picker)
 	}
@@ -171,7 +174,7 @@ func TestReviewQuestionSurvivesFailedSend(t *testing.T) {
 		c.view.Questions = []host.Question{{ID: "q", Text: "どこに保存しますか？"}}
 		c.failSubmit = true
 		out, key := commandSession(t, Config{Client: c})
-		key(Key{Text: "結果フォルダー"}, Key{Name: "enter"}, Key{Name: "review"})
+		key(Key{Text: "結果フォルダー"}, Key{Name: "enter", CtrlEnter: true}, Key{Name: "review"})
 		if !strings.Contains(out.text(), "結果フォルダー") || len(c.inputs) != 1 {
 			t.Fatal(out.text())
 		}
@@ -260,5 +263,46 @@ func TestReviewPendingRequestsDoNotStealFocus(t *testing.T) {
 	press("escape")
 	if u.Picker != nil || r.open() || !strings.Contains(u.Review.Badge, "2件") {
 		t.Fatal("approval took focus after dismissing question")
+	}
+}
+
+// Feed byte sequences as a terminal would, including split reports and a
+// release. Only an explicit submit chord may answer a question.
+func TestReviewAnswerKeys(t *testing.T) {
+	for _, send := range []string{"\x1b[13;133u", "\x1b[27;5;13~", "\x1b[106;5u", "\n"} {
+		s := Snapshot{Generation: "g", Connected: true, Running: true, QuestionsSupported: true,
+			Questions: []host.Question{{ID: "answer", Text: "補足は？"}}}
+		var r reviewState
+		var u UIState
+		r.sync(s, &u, true)
+		var decoder Decoder
+		var inputs []inbox.Input
+		feed := func(raw string) {
+			t.Helper()
+			for i := range len(raw) {
+				for _, k := range decoder.Feed([]byte{raw[i]}) {
+					ok, in := r.key(s, &u, Frame{}, k)
+					if !ok {
+						t.Fatalf("key escaped question: %+v", k)
+					}
+					if in != nil {
+						inputs = append(inputs, *in)
+					}
+				}
+			}
+		}
+		feed(send) // Blank answers are not sent.
+		feed("上\\\r下\x1b[13;129u続き\x1b[13;133:3u")
+		feed("\x1b[200~\r\n貼付\r\n本文\x1b[201~")
+		const text = "上\\\n下\n続き\n貼付\n本文"
+		if len(inputs) != 0 || !r.open() || r.active.input.Expanded() != text {
+			t.Fatalf("Enter, release or paste submitted an answer: %+v", inputs)
+		}
+		feed("\\")
+		feed(send)
+		var payload string
+		if len(inputs) != 1 || r.open() || inputs[0].AnswerTo != "answer" || json.Unmarshal(inputs[0].Payload, &payload) != nil || !strings.HasSuffix(payload, "\n"+text+"\\") {
+			t.Fatalf("submit %q: %+v %q", send, inputs, payload)
+		}
 	}
 }

@@ -266,11 +266,6 @@ func (d *questionDraft) free() bool { return len(d.choices) == 0 || d.choice == 
 func (d *questionDraft) answer() *inbox.Input {
 	var text string
 	if d.free() {
-		if d.input.continuesLine() {
-			d.input.Apply(Key{Name: "backspace"})
-			d.input.Apply(Key{Text: "\n"})
-			return nil
-		}
 		text = d.input.Expanded()
 	} else {
 		text = strings.TrimSpace(strings.TrimSuffix(d.choices[d.choice], "（推奨）"))
@@ -331,6 +326,7 @@ func (r *reviewState) key(s Snapshot, u *UIState, f Frame, k Key) (bool, *inbox.
 	}
 	if k.Paste {
 		if d != nil && d.free() {
+			k.Text = strings.ReplaceAll(strings.ReplaceAll(k.Text, "\r\n", "\n"), "\r", "\n")
 			d.input.Apply(k)
 		}
 		return true, nil
@@ -365,6 +361,12 @@ func (r *reviewState) key(s Snapshot, u *UIState, f Frame, k Key) (bool, *inbox.
 	case "enter":
 		if r.list {
 			r.choose(r.index, s, u)
+			return true, nil
+		}
+		if !k.CtrlEnter {
+			if d.free() {
+				d.input.Apply(Key{Text: "\n"})
+			}
 			return true, nil
 		}
 		if in := d.answer(); in != nil {

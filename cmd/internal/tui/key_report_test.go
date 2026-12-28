@@ -15,9 +15,9 @@ import (
 // Num Lock bit (128).
 func TestKeyReportsFromWindowsTerminal(t *testing.T) {
 	for raw, want := range map[string]Key{
-		"\x1b[13;130u":  {Name: "newline", Text: "\n"}, // Shift+Enter
-		"\x1b[13;133u":  {Name: "enter"},               // Ctrl+Enter
-		"\x1b[13;131u":  {Name: "newline", Text: "\n"}, // Alt+Enter
+		"\x1b[13;130u":  {Name: "newline", Text: "\n"},    // Shift+Enter
+		"\x1b[13;133u":  {Name: "enter", CtrlEnter: true}, // Ctrl+Enter
+		"\x1b[13;131u":  {Name: "newline", Text: "\n"},    // Alt+Enter
 		"\x1b[13;2:1u":  {Name: "newline", Text: "\n"},
 		"\x1b[99;133u":  {Name: "cancel"},    // Ctrl+C
 		"\x1b[100;5u":   {Name: "detach"},    // Ctrl+D
@@ -27,7 +27,7 @@ func TestKeyReportsFromWindowsTerminal(t *testing.T) {
 		"\x1b[127;133u": {Name: "backspace"},
 		"\x1b[9;129u":   {Name: "tab"},
 		"\x1b[27;2;13~": {Name: "newline", Text: "\n"},
-		"\x1b[27;5;13~": {Name: "enter"},
+		"\x1b[27;5;13~": {Name: "enter", CtrlEnter: true},
 		"\x1b[27;5;99~": {Name: "cancel"},
 		"\x1b[97;129u":  {Text: "a"},
 	} {

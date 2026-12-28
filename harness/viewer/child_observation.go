@@ -5,6 +5,7 @@ import (
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -147,6 +148,10 @@ func (m *Model) setChildDisplay(id session.ID, d *childDisplay) bool {
 	if p != nil && reflect.DeepEqual(p.compact, d) {
 		return false
 	}
+	var previous map[operation.ID]decodedChild
+	if p != nil {
+		previous = p.children
+	}
 	p = &projection{compact: d, runtime: d.Row.Runtime, cursor: d.Row.Cursor,
 		view:     host.View{Session: sessionstore.Snapshot{Session: session.Session{ID: id}}},
 		children: make(map[operation.ID]decodedChild, len(d.Edges)), operations: make(map[operation.ID]operation.Operation, len(d.Edges))}
@@ -161,9 +166,12 @@ func (m *Model) setChildDisplay(id session.ID, d *childDisplay) bool {
 		p.children[e.Handle] = decodedChild{e.Child, e.Child.ID != "", err}
 		p.operations[e.Handle] = operation.Operation{ID: e.Handle, Status: e.Status}
 	}
+	if !maps.EqualFunc(previous, p.children, sameRowLink) {
+		m.index = nil
+	}
 	m.memory.replace(measureProjection(m.sessions[id]), measureProjection(p))
 	m.sessions[id] = p
-	m.version++
+	m.rowChanged(id)
 	return true
 }
 
@@ -196,7 +204,7 @@ func (m *Model) retireChildDisplay(id session.ID) bool {
 	}
 	p.compact = &childDisplay{Row: r, Edges: p.compact.Edges}
 	m.memory.replace(before, measureProjection(p))
-	m.version++
+	m.rowChanged(id)
 	return true
 }
 

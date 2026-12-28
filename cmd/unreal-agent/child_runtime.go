@@ -15,6 +15,7 @@ import (
 
 	"github.com/unreallabsai/unreal-agent/cmd/internal/agentrunner"
 	"github.com/unreallabsai/unreal-agent/harness/credential"
+	"github.com/unreallabsai/unreal-agent/harness/delegation"
 	"github.com/unreallabsai/unreal-agent/harness/host"
 	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/llm/clients/claudeagent"
@@ -1060,6 +1061,12 @@ func validChildRuntime(c agentrunner.RuntimeConfig, base, recorded jsontext.Valu
 	}
 	// The template's own prompt, or the built-in one for the sub-agents' model.
 	for _, prompt := range append([]string{a.SystemPrompt, subagentPromptFor(a.SystemPrompt, registered.Provider, registered.Model.ID, collector)}, prompts...) {
+		// Compare the previous built-in lead instructions with the same
+		// collector binding. Only the expected prompt changes; the entire
+		// recorded runtime still has to match and is never rewritten.
+		if c.BuiltinSubagents && strings.Contains(b.SystemPrompt, delegation.GuidanceBeforeTaskTitles) {
+			prompt = strings.Replace(prompt, delegation.Guidance, delegation.GuidanceBeforeTaskTitles, 1)
+		}
 		a.SystemPrompt = prompt
 		// The same factory normalization used at creation fills catalog display
 		// names and resolved operator defaults. It performs no auth/inference and

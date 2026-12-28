@@ -90,7 +90,7 @@ func TestReviewGateway(t *testing.T) {
 	keys <- Key{Name: "review"}
 	waitFor(t, func() bool { return strings.Contains(output.text(), "別の回答を入力") })
 	keys <- Key{Name: "down"}
-	keys <- Key{Name: "enter"}
+	keys <- Key{Name: "enter", CtrlEnter: true}
 	waitFor(t, func() bool { return strings.Contains(output.text(), "回答を受け取りました") })
 	latest, err = c.InspectBefore(ctx, owner.ID, 0, 32)
 	must(err)

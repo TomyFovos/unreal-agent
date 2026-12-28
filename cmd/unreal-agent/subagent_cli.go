@@ -518,28 +518,50 @@ func (c subagentCLI) start(ctx context.Context, template, task string, brief sub
 	if purposeID != "" {
 		template = fmt.Sprintf("purpose %q", purposeID)
 	}
-	handle := subagent.StartOperationID(c.parent, input)
-	// The Session dispatches the start after accepting it; return once the
-	// launch checkpoint provides the same brief the child will receive.
+	return c.startReceipt(ctx, template, subagent.StartOperationID(c.parent, input), c.child)
+}
+
+// A successful child.start accepts a single Operation. It may take longer
+// than the CLI's wait for the Host to publish the launch checkpoint.
+func (c subagentCLI) startReceipt(ctx context.Context, template string, handle operation.ID, lookup func(context.Context, string) (childState, error)) error {
+	wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var child childState
-	for deadline := time.Now().Add(15 * time.Second); ; {
-		if child, err = c.child(ctx, string(handle)); err == nil && (child.Brief != nil || !child.running()) {
+	var err error
+	for delay := 100 * time.Millisecond; wait.Err() == nil; delay = min(2*delay, time.Second) {
+		next, readErr := lookup(wait, string(handle))
+		// A final poll can race our own deadline. Preserve a confirmed ready
+		// checkpoint in that case, never a missing or failed read.
+		if child.Status == operation.StatusReady && err == nil && wait.Err() == context.DeadlineExceeded && errors.Is(readErr, context.DeadlineExceeded) {
 			break
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("started %s as %s, but the Session has not shown it yet; check %s subagent list", template, handle, c.name)
+		child, err = next, readErr
+		if err == nil && (child.Brief != nil || child.Started || child.Queue != nil || !child.running() || child.Status == operation.StatusCanceling) {
+			break
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-wait.Done():
+		case <-time.After(delay):
 		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("accepted %s as %s but could not verify its status: %w; check %s subagent show %s before retrying", template, handle, err, c.name, handle)
+	}
 	switch {
-	case child.Queue != nil:
+	case child.Status == operation.StatusFailed || child.Status == operation.StatusCanceled || child.Status == operation.StatusCanceling:
+		reason := firstLine(child.Message)
+		if reason == "" {
+			reason = fmt.Sprintf("check %s subagent show %s", c.name, handle)
+		}
+		return fmt.Errorf("%s %s as %s: %s", child.Status, template, handle, reason)
+	case child.Queue != nil && !child.Started:
 		fmt.Fprintf(c.out, "Queued %s as %s (%d ahead).\n", template, handle, *child.Queue)
-	case child.Status == operation.StatusFailed || child.Status == operation.StatusCanceled:
-		fmt.Fprintf(c.out, "%s %s as %s.\n", child.Status, template, handle)
+	case child.running() && !child.Started && child.Brief == nil:
+		_, err = fmt.Fprintf(c.out, "Accepted %s as %s. Start pending. Do not submit again. Check with %s subagent show %s\n", template, handle, c.name, handle)
+		return err
 	default:
 		fmt.Fprintf(c.out, "Started %s as %s.\n", template, handle)
 	}

@@ -43,7 +43,7 @@ func TestReviewDecisionSeparatesReport(t *testing.T) {
 				t.Errorf("decision lacks %q: %s", want, view.Body)
 			}
 		}
-		_, reply := r.key(s, &u, Frame{}, Key{Name: "enter"})
+		_, reply := r.key(s, &u, Frame{}, Key{Name: "enter", CtrlEnter: true})
 		if reply == nil || reply.AnswerTo != "decision" || !strings.HasSuffix(string(reply.Payload), `承認する"`) {
 			t.Fatalf("incorrect answer: %+v", reply)
 		}
@@ -69,6 +69,10 @@ func TestReviewLegacyHostAnswer(t *testing.T) {
 			t.Fatal("opening, closing or typing sent a decision")
 		}
 		key(Key{Name: "up"}, Key{Name: "enter"})
+		if len(c.inputs) != 0 {
+			t.Fatal("plain Enter answered a legacy question")
+		}
+		key(Key{Name: "enter", CtrlEnter: true})
 		if len(c.inputs) != 1 || c.inputs[0].Kind != inbox.InputExternal || c.inputs[0].AnswerTo != "" {
 			t.Fatalf("unexpected wire reply: %+v", c.inputs)
 		}

@@ -368,7 +368,8 @@ func helpSheet(t Theme, short bool) *Sheet {
 		"Ctrl+D   作業を続けたまま画面を閉じる",
 		"/stop main  メインの作業だけを中断",
 		"Ctrl+O   ツールの詳細を表示・非表示",
-		"要確認   F8 またはヘッダーの件数をクリックして再表示  Esc で閉じる  Enter で回答",
+		"要確認   F8 またはヘッダーの件数をクリックして再表示  Esc で閉じる",
+		"回答     Enter で改行  Ctrl+Enter または Ctrl+J で送信",
 		"作業履歴  クリック / ^G 個別に開閉  /display 表示・非表示"}
 	var lines []string
 	if short {

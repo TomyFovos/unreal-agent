@@ -12,6 +12,7 @@ import (
 type Key struct {
 	Text, Name string
 	Paste      bool
+	CtrlEnter  bool // Preserve the submit chord without changing Enter in other controls.
 	// Mouse positions are one-based SGR terminal cells, never composer text.
 	MouseX, MouseY int
 }
@@ -241,11 +242,11 @@ func (d *Decoder) Feed(data []byte) []Key {
 	return keys
 }
 
-// controlKey maps a legacy control byte. LF is Ctrl+Enter in many terminals
-// (and Ctrl+J), so it sends like Enter.
+// In raw mode Return sends CR. LF is Ctrl+J, also sent for Ctrl+Enter by
+// some terminals. Keep it distinct for the question editor.
 func controlKey(r rune) (Key, bool) {
 	if r == 10 {
-		return Key{Name: "enter"}, true
+		return Key{Name: "enter", CtrlEnter: true}, true
 	}
 	name := map[rune]string{1: "selectall", 3: "cancel", 4: "detach", 7: "workpicker", 9: "tab", 13: "enter", 15: "tooldetails", 19: "file-save", 27: "escape", 127: "backspace", 8: "backspace"}[r]
 	return Key{Name: name}, name != ""
@@ -255,8 +256,8 @@ func controlKey(r rune) (Key, bool) {
 // (CSI code[:...][;mods[:event]][;text] u) or xterm's modifyOtherKeys
 // (CSI 27;mods;code ~), which the TUI requests so that Shift+Enter differs
 // from Enter. Caps Lock and Num Lock bits are ignored; key releases and
-// combinations without a meaning here decode to an empty key. Enter sends,
-// Ctrl+Enter sends, and Shift+Enter or Alt+Enter starts a new line.
+// combinations without a meaning here decode to an empty key. The focused
+// editor decides whether an unmodified Enter sends or inserts a line.
 func keyReport(sequence string) (Key, bool) {
 	code, mods, event := 0, 1, 1
 	number := func(s string) int {
@@ -306,7 +307,7 @@ func keyReport(sequence string) (Key, bool) {
 	case code == 13 && !ctrl && (shift || alt):
 		return Key{Name: "newline", Text: "\n"}, true
 	case code == 13:
-		return Key{Name: "enter"}, true
+		return Key{Name: "enter", CtrlEnter: m == 4}, true
 	case code == 9 || code == 27 || code == 127 || code == 8:
 		key, _ := controlKey(rune(code))
 		return key, true

@@ -35,6 +35,7 @@ type usagePurpose uint8
 
 const (
 	usageReport usagePurpose = iota
+	usageLaunch              // a start receipt, using the same caller cursor as admission
 	usageBudget
 	usageQueue
 	usageRestart
@@ -44,7 +45,7 @@ const (
 
 func (b *UsageReadBytes) add(purpose usagePurpose, bytes int64) {
 	switch purpose {
-	case usageReport, usageSpend:
+	case usageReport, usageSpend, usageLaunch:
 		b.Report += bytes
 	case usageBudget:
 		b.Budget += bytes

@@ -72,7 +72,7 @@ func (c *Client) leave(id session.ID) {
 	defer c.Model.mu.Unlock()
 	if p := c.Model.sessions[id]; p != nil && p.runtime != RuntimeUnknown {
 		p.runtime = RuntimeUnknown
-		c.Model.version++
+		c.Model.rowChanged(id)
 	}
 }
 func (c *Client) appendPage(ctx context.Context, id session.ID, after sessionstore.Sequence, view host.View) error {

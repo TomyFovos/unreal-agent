@@ -6,7 +6,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +76,7 @@ type projection struct {
 	operations           map[operation.ID]operation.Operation
 	unfinished           map[operation.ID]struct{}
 	operationRawCapacity int64
+	displayOps           []OperationRow // sorted, private, clock-independent
 	times                map[operation.ID]timing
 	callTargets          map[string]string
 	callOrder            []string
@@ -113,6 +113,7 @@ type Model struct {
 	options  Options
 	sessions map[session.ID]*projection
 	memory   projectionMemory
+	index    *rowIndex
 	selected session.ID
 }
 
@@ -159,6 +160,7 @@ func (m *Model) Replace(id session.ID, view host.View) error {
 	}
 	p := &projection{operations: map[operation.ID]operation.Operation{}, times: map[operation.ID]timing{}, responses: map[responseKey]bool{}, runtime: RuntimeUnknown,
 		callTargets: map[string]string{}, targets: map[operation.ID]string{}, opSequences: map[operation.ID]sessionstore.Sequence{}}
+	m.index = nil
 	before := measureProjection(m.sessions[id])
 	m.sessions[id] = p
 	defer func() { m.memory.replace(before, measureProjection(p)) }()
@@ -210,7 +212,11 @@ func (m *Model) observeOperation(p *projection, op operation.Operation, changed 
 			}
 		}
 		decoded := decodedChild{child, ok, err}
-		childChanged = !reflect.DeepEqual(p.children[op.ID], decoded)
+		prior := p.children[op.ID]
+		childChanged = !reflect.DeepEqual(prior, decoded)
+		if !sameRowLink(prior, decoded) {
+			m.index = nil
+		}
 		if ok || err != nil {
 			if p.children == nil {
 				p.children = make(map[operation.ID]decodedChild)
@@ -233,6 +239,7 @@ func (m *Model) observeOperation(p *projection, op operation.Operation, changed 
 	}
 	p.operationRawCapacity += operationRawCapacity(op) - operationRawCapacity(old)
 	p.operations[op.ID] = op
+	p.refreshDisplayOp(op.ID)
 	return childChanged || !exists || !reflect.DeepEqual(old, op)
 }
 
@@ -241,6 +248,10 @@ func (m *Model) mergeOperations(p *projection, ops []operation.Operation, remove
 	for _, id := range removed {
 		if op, ok := p.operations[id]; ok {
 			p.operationRawCapacity -= operationRawCapacity(op)
+			if _, edge := p.children[id]; edge {
+				m.index = nil
+			}
+			p.displayOps = nil
 			delete(p.operations, id)
 			delete(p.unfinished, id)
 			delete(p.children, id)
@@ -248,6 +259,11 @@ func (m *Model) mergeOperations(p *projection, ops []operation.Operation, remove
 		}
 	}
 	for _, op := range ops {
+		if len(ops) > 1 && p.displayOps != nil {
+			if _, exists := p.operations[op.ID]; !exists {
+				p.displayOps = nil
+			}
+		}
 		changed = m.setOperation(p, op) || changed
 	}
 	return changed
@@ -280,7 +296,7 @@ func (m *Model) appendPage(id session.ID, after sessionstore.Sequence, view host
 	changed := true
 	defer func() {
 		if changed {
-			m.version++
+			m.rowChanged(id)
 		}
 	}()
 	p := m.sessions[id]
@@ -342,7 +358,7 @@ func (m *Model) apply(id session.ID, event host.Event, changed *[]session.ID) er
 	if event.Kind == "gap" || event.Revision != p.view.Revision+1 || p.more {
 		p.resync = true
 		p.runtime = RuntimeUnknown
-		m.version++
+		m.rowChanged(id)
 		return ErrResync
 	}
 	if event.Kind == "progress" || event.Kind == "context" {
@@ -350,13 +366,13 @@ func (m *Model) apply(id session.ID, event host.Event, changed *[]session.ID) er
 		if event.Kind == "progress" {
 			if until := event.Progress.UsageRetryAt(); !until.Equal(p.liveUsageRetryAt) {
 				p.liveUsageRetryAt = until
-				m.version++
+				m.rowChanged(id)
 			}
 		}
 		p.view.Revision = event.Revision
 		return nil
 	}
-	m.version++
+	m.rowChanged(id)
 	e, err := copyValue(event)
 	if err != nil {
 		return err
@@ -411,19 +427,22 @@ func (m *Model) Disconnect(id session.ID) {
 		p.runtime = RuntimeUnknown
 		p.view.ModelPhase = ""
 		p.liveUsageRetryAt = time.Time{}
-		m.version++
+		m.rowChanged(id)
 	}
 }
 func (m *Model) Invalidate(id session.ID) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.version++
+	m.rowChanged(id)
 	if p := m.sessions[id]; p != nil {
 		p.runtime = RuntimeUnknown
 		p.resync = true
 	}
 }
 func (m *Model) item(p *projection, item host.HistoryItem) error {
+	if _, fork := item.Data.(sessionstore.Fork); fork {
+		m.index = nil
+	}
 	return m.observeItem(p, item, true)
 }
 
@@ -508,6 +527,7 @@ func (m *Model) observeItem(p *projection, item host.HistoryItem, keepRecent boo
 		}
 	case sessionstore.Fork:
 		clear(p.operations)
+		p.displayOps = nil
 		clear(p.unfinished)
 		clear(p.children)
 		clear(p.attempts)
@@ -571,6 +591,7 @@ func (m *Model) observeItem(p *projection, item host.HistoryItem, keepRecent boo
 		if target, ok := p.callTargets[data.CallID]; ok {
 			for _, id := range data.Status.WaitingFor {
 				p.targets[id] = target
+				p.refreshDisplayOp(id)
 			}
 			for _, op := range data.Operations {
 				p.targets[op.ID] = target
@@ -588,6 +609,7 @@ func (m *Model) observeItem(p *projection, item host.HistoryItem, keepRecent boo
 				}
 			}
 			p.times[op.ID] = t
+			p.refreshDisplayOp(op.ID)
 		}
 	}
 	return nil
@@ -694,13 +716,16 @@ func elapsed(start, end, now time.Time, runtime Liveness) Duration {
 	}
 	return Duration{Known: true, Value: end.Sub(start)}
 }
-func (m *Model) base(id session.ID, p *projection, now time.Time) Row {
+
+func rowSummary(id session.ID, p *projection) Row {
 	r := Row{ID: id, Runtime: RuntimeUnknown, More: true}
 	if p == nil {
 		return r
 	}
 	if p.compact != nil {
-		return childDisplayAt(p.compact.Row, now)
+		r = p.compact.Row
+		r.Operations, r.RecentActivity = nil, nil
+		return r
 	}
 	r.ProjectInstructions = p.view.ProjectInstructions
 	r.ManagedPolicyMode = p.managedPolicyMode
@@ -721,13 +746,6 @@ func (m *Model) base(id session.ID, p *projection, now time.Time) Row {
 	}
 	r.CreatedAt = p.view.Session.Session.CreatedAt
 	r.LastActivityAt = p.lastActivityAt
-	cutoff := now.Add(-10 * time.Minute)
-	for i := 0; i < p.activityCount; i++ {
-		at := p.activityTimes[(p.activityNext-p.activityCount+i+len(p.activityTimes))%len(p.activityTimes)]
-		if !at.IsZero() && (now.IsZero() || !at.Before(cutoff) && !at.After(now)) {
-			r.RecentActivity = append(r.RecentActivity, at)
-		}
-	}
 	r.Usage = p.usage
 	r.LastUsage, r.LastContext = p.lastUsage, p.lastContext
 	r.OutputTPS = p.outputTPS
@@ -748,6 +766,17 @@ func (m *Model) base(id session.ID, p *projection, now time.Time) Row {
 	if p.finish != nil || p.end != nil || p.resync || p.runtime == RuntimeStopped {
 		r.ModelPhase = ""
 	}
+	return r
+}
+
+func (p *projection) clock(r *Row, now time.Time) {
+	cutoff := now.Add(-10 * time.Minute)
+	for i := 0; i < p.activityCount; i++ {
+		at := p.activityTimes[(p.activityNext-p.activityCount+i+len(p.activityTimes))%len(p.activityTimes)]
+		if !at.IsZero() && (now.IsZero() || !at.Before(cutoff) && !at.After(now)) {
+			r.RecentActivity = append(r.RecentActivity, at)
+		}
+	}
 	end := time.Time{}
 	if p.finish != nil {
 		end = p.finish.RecordedAt
@@ -755,164 +784,44 @@ func (m *Model) base(id session.ID, p *projection, now time.Time) Row {
 		end = p.end.EndedAt
 	}
 	r.Elapsed = elapsed(p.view.Session.Session.CreatedAt, end, now, p.runtime)
-	for _, op := range p.operations {
-		t := p.times[op.ID]
-		runtime := p.runtime
-		if terminal(op.Status) && t.end.IsZero() {
-			runtime = RuntimeUnknown
-		}
-		r.Operations = append(r.Operations, OperationRow{ID: op.ID, Tool: op.ToolName, Target: p.targets[op.ID], Type: op.Type, Status: op.Status, Sequence: p.opSequences[op.ID], Elapsed: elapsed(t.start, t.end, now, runtime)})
+}
+
+// The Host's compact child observer builds this projection directly, without
+// retaining a second operation table for each observed child.
+func (m *Model) base(id session.ID, p *projection, now time.Time) Row {
+	r := rowSummary(id, p)
+	if p == nil {
+		return r
 	}
-	sort.Slice(r.Operations, func(i, j int) bool { return r.Operations[i].ID < r.Operations[j].ID })
+	if p.compact != nil {
+		return childDisplayAt(p.compact.Row, now)
+	}
+	p.clock(&r, now)
+	r.Operations = p.sortedOperations(now)
 	return r
 }
-func (m *Model) rows(now time.Time) []Row {
-	byID := map[session.ID]Row{}
-	for id, p := range m.sessions {
-		byID[id] = m.base(id, p, now)
-	}
-	ids := make([]session.ID, 0, len(m.sessions))
-	for id := range m.sessions {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	if m.options.DecodeChild != nil {
-		for _, parent := range ids {
-			p := m.sessions[parent]
-			ops := make([]operation.Operation, 0, len(p.operations))
-			for _, op := range p.operations {
-				ops = append(ops, op)
-			}
-			sort.Slice(ops, func(i, j int) bool { return ops[i].ID < ops[j].ID })
-			for _, op := range ops {
-				decoded := p.children[op.ID]
-				child, ok, err := decoded.child, decoded.ok, decoded.err
-				if err != nil {
-					r := byID[parent]
-					r.Problem = "invalid child plan: " + err.Error()
-					byID[parent] = r
-					continue
-				}
-				if !ok {
-					continue
-				}
-				if child.ID == "" || child.ID == parent {
-					r := byID[parent]
-					r.Problem = "invalid child identity"
-					byID[parent] = r
-					continue
-				}
-				r, exists := byID[child.ID]
-				if !exists {
-					r = m.base(child.ID, nil, now)
-				}
-				if r.ParentID != "" && (r.ParentID != parent || r.ParentOperationID != op.ID) {
-					r.Problem = "child has conflicting parent operations"
-					byID[child.ID] = r
-					continue
-				}
-				r.ParentID = parent
-				r.ParentRuntime = p.runtime
-				r.ParentOperationID = op.ID
-				r.ParentOperationStatus = p.childStatus(op.ID, op.Status)
-				r.Label = child.Label
-				r.PurposeID, r.Layer = child.PurposeID, child.Layer
-				r.PurposeMaxActive, r.PurposeMaxPerParent = child.PurposeMaxActive, child.PurposeMaxPerParent
-				r.ParentApprovalPending = child.ParentApprovalPending
-				r.Launch = child.Launch
-				// The parent's attempt can advance while the child still has its
-				// previous Finish in the display cache (including a retired display).
-				// Expose a fresh launch using only parent evidence until the matching
-				// peer input is committed. Do not mutate the saved child projection.
-				if attempt, ok := p.attempts[op.ID]; ok {
-					r.ParentAttemptID, r.Launch = attempt.id, attempt.launch
-					r.ParentApprovalPending = attempt.approval
-					if r.ObservedRework < attempt.rework {
-						if !terminal(r.ParentOperationStatus) && r.Launch == "" {
-							r.Launch = Launching
-						}
-						r.Finish, r.End, r.Runtime = nil, nil, RuntimeUnknown
-						r.Activity, r.ActivityIsModel, r.ModelPhase = "", false, ""
-						r.Elapsed, r.Operations, r.RecentActivity = Duration{}, nil, nil
-						r.UsageWaitUntil, r.LastActivityAt = time.Time{}, time.Time{}
-						r.OutputTPSKnown, r.OutputTPS, r.LastUsage, r.LastContext = false, 0, Usage{}, CallContext{}
-					}
-				}
-				if terminal(r.ParentOperationStatus) || r.ParentOperationStatus == operation.StatusCanceling || r.Finish != nil || r.End != nil || r.Launch == Launching && (!r.LastActivityAt.IsZero() || r.ModelPhase != "" || !r.UsageWaitUntil.IsZero()) {
-					r.Launch = ""
-				}
-				if terminal(r.ParentOperationStatus) || p.runtime == RuntimeStopped || r.Finish != nil || r.End != nil {
-					r.ParentApprovalPending = false
-				}
-				if terminal(r.ParentOperationStatus) || p.runtime == RuntimeStopped {
-					r.ModelPhase = ""
-				}
-				if r.Selection == nil && child.Selection != nil {
-					copy := *child.Selection
-					copy.Binding = ""
-					r.Selection = &copy
-				}
-				// Job 4, section 5: the parent Session's own canonical
-				// history recorded this start handle as a kept old version.
-				if p.oldModelHandles[op.ID] {
-					r.OldModel = true
-				}
 
-				byID[child.ID] = r
-			}
-		}
+func (p *projection) operationRow(op operation.Operation, now time.Time) OperationRow {
+	t := p.times[op.ID]
+	runtime := p.runtime
+	if terminal(op.Status) && t.end.IsZero() {
+		runtime = RuntimeUnknown
 	}
-	children := map[session.ID][]session.ID{}
-	for id, r := range byID {
-		children[r.ParentID] = append(children[r.ParentID], id)
-	}
-	for p := range children {
-		sort.Slice(children[p], func(i, j int) bool { return children[p][i] < children[p][j] })
-	}
-	var rows []Row
-	visited := map[session.ID]bool{}
-	var walk func(session.ID, int)
-	walk = func(id session.ID, depth int) {
-		if visited[id] {
-			return
-		}
-		visited[id] = true
-		r := byID[id]
-		r.Depth = depth
-		// The parent may settle before its next child snapshot is fetched.
-		// A retained descendant from the stopped attempt is no longer live.
-		if parent, ok := byID[r.ParentID]; ok && !parent.NeedsResync && (terminal(parent.ParentOperationStatus) || parent.ParentRuntime == RuntimeStopped || parent.End != nil || parent.Launch != "") {
-			r.ParentRuntime = RuntimeStopped
-			byID[id] = r
-		}
-		rows = append(rows, r)
-		for _, child := range children[id] {
-			walk(child, depth+1)
-		}
-	}
-	for _, id := range children[""] {
-		walk(id, 0)
-	}
-	all := make([]session.ID, 0, len(byID))
-	for id := range byID {
-		all = append(all, id)
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
-	for _, id := range all {
-		if !visited[id] {
-			r := byID[id]
-			r.Problem = "cyclic parent lineage"
-			byID[id] = r
-		}
-	}
-	for _, id := range all {
-		if !visited[id] {
-			walk(id, 0)
-		}
-	}
+	return OperationRow{ID: op.ID, Tool: op.ToolName, Target: p.targets[op.ID], Type: op.Type, Status: op.Status, Sequence: p.opSequences[op.ID], Elapsed: elapsed(t.start, t.end, now, runtime)}
+}
 
+func (p *projection) sortedOperations(now time.Time) []OperationRow {
+	if len(p.operations) == 0 {
+		return nil
+	}
+	rows := make([]OperationRow, 0, len(p.operations))
+	for _, op := range p.operations {
+		rows = append(rows, p.operationRow(op, now))
+	}
+	slices.SortFunc(rows, func(a, b OperationRow) int { return strings.Compare(string(a.ID), string(b.ID)) })
 	return rows
 }
+
 func (m *Model) Rows(now time.Time) []Row {
 	rows, _ := m.RowsVersion(now)
 	return rows
@@ -923,9 +832,13 @@ func (m *Model) Rows(now time.Time) []Row {
 func (m *Model) RowsVersion(now time.Time) ([]Row, uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rows := m.rows(now)
-	for i := range rows {
-		rows[i] = cloneRow(rows[i])
+	summaries := m.rowIndex().rows
+	var rows []Row
+	if len(summaries) > 0 {
+		rows = make([]Row, len(summaries))
+	}
+	for i, r := range summaries {
+		rows[i] = m.displayRow(r, now)
 	}
 	return rows, m.version
 }
@@ -933,11 +846,9 @@ func (m *Model) Select(id session.ID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.version++
-	for _, r := range m.rows(time.Now()) {
-		if r.ID == id {
-			m.selected = id
-			return nil
-		}
+	if _, ok := m.rowIndex().position[id]; ok {
+		m.selected = id
+		return nil
 	}
 	return fmt.Errorf("unknown session %q", id)
 }
@@ -945,25 +856,24 @@ func (m *Model) Selected() session.ID { m.mu.Lock(); defer m.mu.Unlock(); return
 func (m *Model) Detail(id session.ID, now time.Time) (Detail, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, r := range m.rows(now) {
-		if r.ID == id {
-			d := Detail{Row: cloneRow(r)}
-			if p := m.sessions[id]; p != nil {
-				items := p.recent
-				if p.recentNext != 0 {
-					items = slices.Concat(items[p.recentNext:], items[:p.recentNext])
-				}
-				var err error
-				d.Recent, err = copyValue(items)
-				if err != nil {
-					return Detail{}, false
-				}
-				if len(d.Recent) > 0 {
-					d.RecentAfter = d.Recent[0].Sequence - 1
-				}
+	idx := m.rowIndex()
+	if pos, ok := idx.position[id]; ok {
+		d := Detail{Row: m.displayRow(idx.rows[pos], now)}
+		if p := m.sessions[id]; p != nil {
+			items := p.recent
+			if p.recentNext != 0 {
+				items = slices.Concat(items[p.recentNext:], items[:p.recentNext])
 			}
-			return d, true
+			var err error
+			d.Recent, err = copyValue(items)
+			if err != nil {
+				return Detail{}, false
+			}
+			if len(d.Recent) > 0 {
+				d.RecentAfter = d.Recent[0].Sequence - 1
+			}
 		}
+		return d, true
 	}
 	return Detail{}, false
 }
@@ -973,6 +883,16 @@ func cloneRow(r Row) Row {
 		metadata := *r.ProjectInstructions
 		r.ProjectInstructions = &metadata
 	}
+	if r.End != nil {
+		v := *r.End
+		r.End = &v
+	}
+	if r.Selection != nil {
+		v := *r.Selection
+		r.Selection = &v
+	}
+	r.Usage.Unknown = slices.Clone(r.Usage.Unknown)
+	r.LastUsage.Unknown = slices.Clone(r.LastUsage.Unknown)
 	r.Operations = append([]OperationRow(nil), r.Operations...)
 	if r.Finish != nil {
 		f := *r.Finish

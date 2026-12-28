@@ -120,8 +120,9 @@ Each call shares one `max_bytes` allowance across its results. The default is 16
 
 | Key / Action | Effect |
 | --- | --- |
-| `Enter` | Send message or run slash command |
-| `Ctrl+Enter`, `Shift+Enter`, `Alt+Enter`, or `Ctrl+J` | Insert a newline (if supported by your terminal) |
+| `Enter` | In chat, send a message or run a slash command. In a question’s reply field, insert a newline. |
+| `Ctrl+Enter` or `Ctrl+J` | Send a message or submit an answer |
+| `Shift+Enter` or `Alt+Enter` | Insert a newline (if supported by your terminal) |
 | `\` at end of line + `Enter` | Insert a newline (works in all terminals) |
 | `@` | Search and insert workspace file paths |
 | `Ctrl+A` | Select all text in the input box |
@@ -192,7 +193,7 @@ For a single start, add `--model deepseek-v4.1-flash --effort max`. Add `--provi
 
 - **Automatic wake-up.** User input, a child completion notice, or a forwarded question or approval wakes an idle parent, including after a failed parent model turn. During a usage-limit wait, the parent picks up queued reports when the wait ends. Ready and progress notifications stay quiet.
 - **Compact chat display:** Messages from child agents (questions, progress, completion notices) are folded into a single summary line (`┄ 裏の作業 ...`). The main agent's own tool runs (Bash, Read, Edit, ...) count in that line too. The chat keeps the main agent's text and its child dispatches, including those in turns that a child's message started.
-- **Questions for you** appear in the center. Select an option or enter a reply and press Enter. Esc lets you work on other messages without answering. Click the count in the header or press F8 to return. If several requests are waiting, pick one from the list. Answering a question does not grant execution permission.
+- **Questions for you** appear in the center. Select an option or type a reply and press Ctrl+Enter to send it. Press Enter to insert a newline in the reply field. If your terminal cannot send Ctrl+Enter, use Ctrl+J instead. Esc lets you work on other messages without answering. Click the count in the header or press F8 to return. If several requests are waiting, pick one from the list. Answering a question does not grant execution permission.
 - **Approvals:** Child tool requests follow the parent Session's permission mode and are mediated by the parent agent. See [Providers — Delegated GPT work](providers.md#delegated-gpt-work) and [Permissions](permissions.md).
 
 ### Delegation brief
@@ -214,7 +215,9 @@ A child can ask `SendParent` for the exact value of one field using `brief <fiel
 
 ### Budgets, notices and queued children
 
-`--budget-steps N` sets the expected model calls across the child and its descendants. Omit it or use zero for no budget. Start reports the selected provider, model, effort, budget and usage by provider in the caller’s tree. The child is asked to tell the parent before exceeding the budget.
+`--budget-steps N` sets the expected model calls across the child and its descendants. Omit it or use zero for no budget. Start reports the provider, model, effort, budget and usage by provider. It includes the caller and unchanged, already counted descendants. A `partial` label means some history is missing from this snapshot. Use `unreal-agent usage` for the full ledger. The child is asked to tell the parent before exceeding the budget.
+
+If the CLI confirms acceptance but is still waiting for the launch checkpoint after 15 seconds, it prints `Start pending`. Check the existing ID with `subagent show` instead of submitting the task again.
 
 At 80%, the child receives a notice. At 100% and each further 50 percentage points of the original budget, the parent receives a waking notice with the subtree call count and provider breakdown. Without a budget, 250, 500, 1,000 and each further doubling are reported as quiet progress in the parent’s next request. Notices are recorded so each threshold is delivered once across restarts. The model or operator decides whether to continue, stop or split the work.
 

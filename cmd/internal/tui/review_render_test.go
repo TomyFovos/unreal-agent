@@ -72,7 +72,7 @@ func TestReviewDialogGeometryAndInput(t *testing.T) {
 	before := RenderFrame(s, u, 120, 24)
 	r.Open = true
 	f := RenderFrame(s, u, 120, 24)
-	if f.ReviewHit == nil || !f.HideCursor || !strings.Contains(f.Lines[8], "Esc 閉じる   Enter 回答") || !strings.Contains(f.Lines[10], r.Body) {
+	if f.ReviewHit == nil || !f.HideCursor || !strings.Contains(f.Lines[8], "Esc 閉じる   Ctrl+Enter 送信") || !strings.Contains(f.Lines[10], r.Body) {
 		t.Fatal(frameText(f))
 	}
 	for _, hit := range []struct {
@@ -162,5 +162,39 @@ func TestReviewBackdropAndApprovalDock(t *testing.T) {
 	}
 	if !strings.Contains(frameText(f), "48;2;50;49;53") || strings.Count(content, "Esc 閉じる") != 1 {
 		t.Fatal(frameText(f))
+	}
+}
+
+func TestReviewMultilineAnswer(t *testing.T) {
+	s, u := idleSnapshot(), plainUI()
+	e := &Editor{}
+	e.replace("先頭\n\n回答👩🏽‍💻\n")
+	r := &reviewView{Open: true, Title: "!  要確認", Body: "確認しますか？", Options: []string{"はい", "別の回答を入力"}, Selection: 1, Input: e}
+	u.Review = r
+	f := RenderFrame(s, u, 120, 24)
+	if f.HideCursor || !strings.Contains(frameText(f), "Enter 改行   Ctrl+Enter 送信") || f.CursorY < 3 || !strings.Contains(f.Lines[f.CursorY-3], "先頭") || !strings.Contains(f.Lines[f.CursorY-1], "回答👩🏽‍💻") {
+		t.Fatal("multiline answer or instructions missing", frameText(f))
+	}
+	for i := 0; i < 4; i++ {
+		if kind, index := f.ReviewHit(f.CursorX+1, f.CursorY+1-i); kind != "option" || index != 1 {
+			t.Fatalf("answer row %d: %q %d", i, kind, index)
+		}
+	}
+	for i, row := range f.Lines {
+		if pos := strings.Index(row, "Enter 改行"); pos >= 0 {
+			if kind, _ := f.ReviewHit(uniseg.StringWidth(row[:pos])+1, i+1); kind != "" {
+				t.Fatalf("newline hint triggers %s", kind)
+			}
+		}
+	}
+	e.replace(strings.Repeat("複数行\n", 30) + "末尾")
+	for _, w := range []int{1, 7, 28, 45, 100} {
+		for _, h := range []int{1, 4, 9, 18, 33} {
+			frame := RenderFrame(s, u, w, h)
+			bounds(t, frame, w, h)
+			if frame.HideCursor != (frame.Width == 0) || w >= 28 && !strings.Contains(frame.Lines[frame.CursorY], "末尾") {
+				t.Fatalf("size %dx%d, cursor %d,%d: %s", w, h, frame.CursorX, frame.CursorY, frameText(frame))
+			}
+		}
 	}
 }

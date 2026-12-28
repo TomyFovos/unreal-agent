@@ -120,6 +120,16 @@ func (s *Store) statResolved(id session.ID) (info os.FileInfo, archived bool, er
 	return info, path != "" && path != s.sessionPath(id), err
 }
 
+// UsageCurrent checks a cached projection without opening or decompressing its
+// record. Only a successful read of the same committed prefix is reusable.
+func (s *Store) UsageCurrent(id session.ID, cursor UsageCursor) bool {
+	if cursor.checked == nil || cursor.checkedErr != nil {
+		return false
+	}
+	info, _, err := s.statResolved(id)
+	return err == nil && sameUsageFile(cursor.checked, info)
+}
+
 // ReplayUsage reads only the already projected, committed prefix. A later
 // append is not part of this snapshot; an archival rename is harmless.
 func (s *Store) ReplayUsage(ctx context.Context, id session.ID, cursor UsageCursor, visit func(UsageRecord)) (int64, error) {

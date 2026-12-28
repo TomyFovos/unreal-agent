@@ -69,6 +69,50 @@ func (r *UsageReader) Read(ctx context.Context, root session.ID, now time.Time, 
 	return report, nil
 }
 
+// launchUsage is a snapshot for the start receipt, not a ledger request.
+// Only refresh the caller (also needed for queue admission). Fold available
+// provider subtotals and observed allowances without replaying old charges,
+// forecasting against historical windows or building spend and rankings.
+func (r *UsageReader) launchUsage(ctx context.Context, root session.ID, now time.Time) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entries, err := r.readTreeAt(ctx, root, false, usageLaunch, usage.SpendCutoff(now))
+	if err != nil {
+		return []string{"Session tree usage unknown"}
+	}
+	var totals usage.WindowBuilder
+	var latest llm.SubscriptionObservations
+	var partial, missingCharges bool
+	old, ok := r.all[root]
+	reuseCharges := ok && slices.Equal(old.key, allKey(entries))
+	for _, entry := range entries {
+		partial = partial || entry.Partial
+		if n := entry.node; n != nil {
+			latest.Merge(n.Latest)
+			if !mergeUsage(&totals, entry, reuseCharges) {
+				missingCharges = true
+			}
+		}
+	}
+	if reuseCharges {
+		totals.SetChargeValues(old.totals.Window())
+	}
+	providers := totals.Window().ByProvider
+	if missingCharges {
+		for i := range providers {
+			providers[i].Charges = nil
+		}
+	}
+	lines := usage.ProviderLines(providers, usage.Allowances(now, latest, nil))
+	if partial {
+		return append([]string{"Session tree usage partial (cached sessions only)"}, lines...)
+	}
+	if len(lines) == 0 {
+		return []string{"No recorded model calls in this Session tree."}
+	}
+	return lines
+}
+
 // ReadSessionUsage returns the ledger's session rows for the Agents sheet.
 // Share the normal cursors, but skip historical charge and allowance replays,
 // time windows, spend and the separate ranking of direct children.
@@ -211,6 +255,16 @@ func allKey(entries []usageEntry) []usageAllKey {
 	return key
 }
 
+// mergeUsage preserves the ledger's order of addition at rounding
+// boundaries. False means exact charges require replaying the record.
+// The full ledger can do that, but the launch receipt must not.
+func mergeUsage(totals *usage.WindowBuilder, e usageEntry, reuseCharges bool) bool {
+	w := e.node.All()
+	shared := !reuseCharges && totals.SharesChargeValues(w.Totals)
+	totals.Merge(e.Role, w, !reuseCharges && !shared)
+	return !shared || e.node.RetainedCharges(func(s usage.Sample) { totals.AddChargeValues(e.Role, s) })
+}
+
 func (r *UsageReader) allTime(ctx context.Context, root session.ID, entries []usageEntry) (usage.Window, error) {
 	key := allKey(entries)
 	old, ok := r.all[root]
@@ -222,10 +276,7 @@ func (r *UsageReader) allTime(ctx context.Context, root session.ID, entries []us
 		if n == nil {
 			continue
 		}
-		w := n.All()
-		shared := !reuseCharges && totals.SharesChargeValues(w.Totals)
-		totals.Merge(e.Role, w, !reuseCharges && !shared)
-		if !shared || n.RetainedCharges(func(s usage.Sample) { totals.AddChargeValues(e.Role, s) }) {
+		if mergeUsage(&totals, e, reuseCharges) {
 			continue
 		}
 		// Responses' charges are kept even when a stream supplies their call

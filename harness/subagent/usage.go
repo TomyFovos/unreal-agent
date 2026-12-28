@@ -315,15 +315,19 @@ func (r *UsageReader) readTreeAt(ctx context.Context, root session.ID, activeOnl
 	seen := map[session.ID]bool{root: true}
 	for i := 0; i < len(entries); i++ {
 		entry := &entries[i]
-		n, err := r.readNodeFor(ctx, entry.ID, purpose, cutoff, i > 0)
-		if err != nil {
-			if i == 0 || ctx.Err() != nil {
-				return nil, err
+		n := entry.node
+		if n == nil {
+			var err error
+			n, err = r.readNodeFor(ctx, entry.ID, purpose, cutoff, i > 0)
+			if err != nil {
+				if i == 0 || ctx.Err() != nil {
+					return nil, err
+				}
+				entry.Partial = !errors.Is(err, fs.ErrNotExist) || entry.started
+				continue
 			}
-			entry.Partial = !errors.Is(err, fs.ErrNotExist) || entry.started
-			continue
+			entry.node = n
 		}
-		entry.node = n
 		if entry.Parent == "" {
 			entry.Parent = n.Parent
 		}
@@ -357,8 +361,19 @@ func (r *UsageReader) readTreeAt(ctx context.Context, root session.ID, activeOnl
 			if n.queued[attempt] > 0 && !started && !terminalStatus(c.Status) && c.Status != operation.StatusCanceling {
 				state = "queued"
 			}
+			// The launch receipt can reuse a complete, unchanged projection.
+			// Never restore an archived child or thaw a spend summary here.
+			// A queued retry may have history even before this attempt starts.
+			var cached *usageNode
+			if purpose == usageLaunch {
+				cached = r.nodes[c.ID]
+				if cached == nil || cached.spend != nil || !r.store.UsageCurrent(c.ID, cached.cursor) {
+					entry.Partial = entry.Partial || started || c.attempt != "" || terminalStatus(c.Status)
+					continue
+				}
+			}
 			next = append(next, usageEntry{SessionUsage: SessionUsage{ID: c.ID, Parent: entry.ID, Handle: id,
-				Title: c.usageTitle, Role: layer, Template: c.Template, State: state, BudgetSteps: c.budgetSteps}, started: started})
+				Title: c.usageTitle, Role: layer, Template: c.Template, State: state, BudgetSteps: c.budgetSteps}, started: started, node: cached})
 		}
 		entries = append(entries, next...)
 	}

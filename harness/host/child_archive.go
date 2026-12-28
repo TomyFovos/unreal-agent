@@ -35,6 +35,7 @@ type childArchiveProjection struct {
 	pending   map[operation.ID][]operation.ID
 	starts    map[operation.ID]archiveStart
 	approvals map[operation.ID]archivePlan
+	receipts  map[operation.ID]*answerReceipts // only while waiting on a child log
 }
 
 type childAttempt struct {
@@ -87,6 +88,7 @@ func (a *childArchiveProjection) observeItem(item sessionstore.Item) {
 				a.pending = make(map[operation.ID][]operation.ID)
 			}
 			a.pending[operation.ID(peer.Handle)] = nil
+			delete(a.receipts, operation.ID(peer.Handle))
 		}
 		if op, err := sessionstore.DecodeOperationIntent(value); err == nil {
 			answer(op)
@@ -130,6 +132,7 @@ func (a *childArchiveProjection) observeOperation(op operation.Operation) {
 		}
 		delete(a.starts, id)
 		if !terminal(op.Status) {
+			delete(a.receipts, id)
 			return
 		}
 		var handle struct{ Approvals []struct{ ID string } }
@@ -154,9 +157,53 @@ func (a *childArchiveProjection) observeOperation(op operation.Operation) {
 	}
 }
 
-// Caller holds the parent's writer ownership and stable canonical projection.
-// retry is true only for eligible children whose executor has not drained yet.
-func (a *childArchiveProjection) archiveSettledChildren(ctx context.Context, store *localfile.Store, parent session.ID, reports *reporting.AnalysisIndex, archived map[operation.ID]bool) (retry bool, settled []session.ID, result error) {
+// Only the archive worker advances a cursor. Its final pass runs after the
+// worker has drained. File replacement resets the cursor and receipt set.
+type answerReceipts struct {
+	cursor localfile.ChildViewCursor
+	ids    map[inbox.ID]bool
+}
+
+func (r *answerReceipts) refresh(ctx context.Context, store *localfile.Store, child, parent session.ID, id operation.ID) error {
+	return store.ReadChildView(ctx, child, &r.cursor, func(session.Session) {
+		r.ids = nil
+	}, func(item sessionstore.Item) {
+		in, ok := item.Data.(inbox.Input)
+		if !ok || in.Kind != inbox.InputPeer || !strings.HasPrefix(string(in.ID), "send:") {
+			return
+		}
+		peer, err := in.DecodePeerMessage()
+		if err != nil || peer.Kind != "message" || peer.Sender != string(parent) || peer.Target != string(child) || peer.Handle != string(id) {
+			return
+		}
+		if r.ids == nil {
+			r.ids = make(map[inbox.ID]bool)
+		}
+		r.ids[in.ID] = true
+	}, func(operation.Operation) {})
+}
+
+// While reading a child's log, let the coordinator advance. Neither a new
+// question nor a new attempt can be settled using a stale parent projection.
+// Revisit the entire plan on change, even if a map was replaced during replay.
+func (s *Session) checkArchiveReceipt(read func() error) (stale bool, err error) {
+	seq, revision := s.lastItem, s.operationRevision
+	s.mu.Unlock()
+	err = read()
+	s.mu.Lock()
+	return seq != s.lastItem || revision != s.operationRevision, err
+}
+
+// A live parent releases its mutex for the receipt read, then checks whether
+// the settlement plan went stale. A stopped parent holds sole writer ownership.
+type archiveReceiptCheck func(read func() error) (stale bool, err error)
+
+// Caller holds the parent's writer ownership. Retry on a stale decision or
+// when an eligible child's executor has not drained yet.
+func (a *childArchiveProjection) archiveSettledChildren(
+	ctx context.Context, store *localfile.Store, parent session.ID, reports *reporting.AnalysisIndex,
+	archived map[operation.ID]bool, check archiveReceiptCheck,
+) (retry bool, settled []session.ID, result error) {
 	for id, start := range a.starts {
 		p := start.plan
 		receipt := id
@@ -182,6 +229,7 @@ func (a *childArchiveProjection) archiveSettledChildren(ctx context.Context, sto
 				settled = append(settled, child)
 			}
 			archived[id] = true
+			delete(a.receipts, id)
 			continue
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			result = errors.Join(result, err)
@@ -205,23 +253,33 @@ func (a *childArchiveProjection) archiveSettledChildren(ctx context.Context, sto
 			if len(answers) == 0 {
 				continue
 			}
-			_, childItems, _, err := store.ReadSnapshot(ctx, child)
+			if a.receipts == nil {
+				a.receipts = make(map[operation.ID]*answerReceipts)
+			}
+			r := a.receipts[id]
+			if r == nil {
+				r = &answerReceipts{}
+				a.receipts[id] = r
+			}
+			read := func() error { return r.refresh(ctx, store, child, parent, id) }
+			var err error
+			if check == nil {
+				err = read() // stopped parent, exclusively owned by maintenance
+			} else {
+				var stale bool
+				if stale, err = check(read); stale {
+					return true, settled, result
+				}
+			}
 			if err != nil {
 				result = errors.Join(result, err)
 				continue
 			}
 			delivered := false
-			for _, item := range childItems {
-				input, ok := item.Data.(inbox.Input)
-				if !ok {
-					continue
-				}
-				peer, err := input.DecodePeerMessage()
-				if err != nil || peer.Kind != "message" || peer.Sender != string(parent) || peer.Target != string(child) || peer.Handle != string(id) {
-					continue
-				}
-				for _, answer := range answers {
-					delivered = delivered || input.ID == inbox.ID("send:"+string(answer))
+			for _, answer := range answers {
+				if r.ids[inbox.ID("send:"+string(answer))] {
+					delivered = true
+					break
 				}
 			}
 			if !delivered {
@@ -236,6 +294,7 @@ func (a *childArchiveProjection) archiveSettledChildren(ctx context.Context, sto
 		if moved {
 			settled = append(settled, child)
 			archived[id] = true
+			delete(a.receipts, id)
 		} else if err == nil {
 			retry = true
 		}
@@ -255,7 +314,7 @@ func (s *Session) archiveChildren(ctx context.Context) bool {
 	if s.archivedChildren == nil {
 		s.archivedChildren = make(map[operation.ID]bool)
 	}
-	retry, settled, err := s.childArchive.archiveSettledChildren(ctx, s.store, s.ID, &s.childReports, s.archivedChildren)
+	retry, settled, err := s.childArchive.archiveSettledChildren(ctx, s.store, s.ID, &s.childReports, s.archivedChildren, s.checkArchiveReceipt)
 	s.mu.Unlock()
 	// Compression must not hold the parent Session mutex. Finish a committed
 	// move even if shutdown cancels the archive loop just after settlement.
@@ -266,8 +325,8 @@ func (s *Session) archiveChildren(ctx context.Context) bool {
 	return retry
 }
 
-// Coalesce canonical changes. A bounded observation interval is only for lease
-// release (not an age threshold); no eligible child waits for another restart.
+// Coalesce canonical changes. Retry lease release and stale receipt checks
+// without waiting for another change or restart.
 func (s *Session) archiveLoop(ctx context.Context) {
 	var retry <-chan time.Time
 	for {
@@ -304,7 +363,7 @@ func archiveStoppedParent(ctx context.Context, store *localfile.Store, parent se
 		reports.ObserveOperation(op)
 		archive.observeOperation(op)
 	}
-	retry, settled, err := archive.archiveSettledChildren(ctx, store, parent, &reports, make(map[operation.ID]bool))
+	retry, settled, err := archive.archiveSettledChildren(ctx, store, parent, &reports, make(map[operation.ID]bool), nil)
 	return retry, errors.Join(err, compressSettled(ctx, store, settled))
 }
 

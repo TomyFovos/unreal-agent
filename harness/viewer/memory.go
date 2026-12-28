@@ -37,6 +37,7 @@ func measureProjection(p *projection) MemorySnapshot {
 		return MemorySnapshot{}
 	}
 	bytes := int64(unsafe.Sizeof(*p)+unsafe.Sizeof(operation.ID(""))) + p.operationRawCapacity
+	bytes += slots[OperationRow](cap(p.displayOps))
 	bytes += slots[operation.Operation](len(p.operations)) + slots[operation.ID](len(p.operations)+len(p.unfinished))
 	bytes += slots[decodedChild](len(p.children)) + slots[operation.ID](len(p.children))
 	bytes += slots[host.HistoryItem](cap(p.recent))

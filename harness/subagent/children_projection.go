@@ -132,10 +132,17 @@ type SubscriptionChildStart struct {
 
 // Apply updates the edge and reports whether it changed.
 func (s *SubscriptionChildStarts) Apply(parent session.ID, op operation.Operation) bool {
+	changed, _ := s.ApplyWithContinuation(parent, op)
+	return changed
+}
+
+// ApplyWithContinuation also identifies a resumed child. A continuation can
+// append to an archived record, but must never create a second start edge.
+func (s *SubscriptionChildStarts) ApplyWithContinuation(parent session.ID, op operation.Operation) (changed bool, resumed session.ID) {
 	old := s.starts[op.ID]
 	plan, _, _ := childStartPlan(parent, op)
 	if plan.Action == "continue" {
-		return false
+		return false, plan.ChildID
 	}
 	if plan.ChildID == "" {
 		delete(s.starts, op.ID)
@@ -145,7 +152,7 @@ func (s *SubscriptionChildStarts) Apply(parent session.ID, op operation.Operatio
 		}
 		s.starts[op.ID] = plan.ChildID
 	}
-	return old != plan.ChildID
+	return old != plan.ChildID, ""
 }
 
 // EstimatedRetainedBytes counts the occupied immediate map key/value slots.

@@ -739,6 +739,69 @@ func conversation(s Snapshot, u UIState, l layout) []displayRow {
 	return out
 }
 
+// The chat composer and question editor use the same grapheme and cursor
+// geometry, including the empty row after a trailing newline.
+func editorLines(input string, cursor, textWidth int, color style) ([]line, int, int) {
+	var parts []line
+	row, col, pos, cursorRow, cursorCol := 0, 0, 0, 0, 0
+	current := line(nil)
+	// Cursor positions are byte offsets, wrapping uses cell widths. Avoid
+	// sentence/word lookahead and splitting each glyph a second time.
+	rest, state := SafeText(input), -1
+	for len(rest) > 0 {
+		str, tail, w, next := uniseg.FirstGraphemeClusterInString(rest, state)
+		rest, state = tail, next
+		start, end := pos, pos+len(str)
+		if str == "\t" {
+			w = 4
+		}
+		if str != "\n" && col+w > textWidth {
+			parts = append(parts, current)
+			current = nil
+			row++
+			col = 0
+		}
+		if cursor >= start && cursor < end {
+			cursorRow, cursorCol = row, col
+		}
+		if str == "\n" {
+			parts = append(parts, current)
+			current = nil
+			row++
+			col = 0
+		} else {
+			if w > textWidth {
+				str = "�"
+				w = 1
+			}
+			if str == "\t" {
+				for range 4 {
+					current = append(current, glyph{text: " ", width: 1, style: color})
+				}
+			} else {
+				current = append(current, glyph{text: str, width: w, style: color})
+			}
+			col += w
+		}
+		pos = end
+		if cursor == end {
+			cursorRow, cursorCol = row, col
+		}
+	}
+	if pos == 0 {
+		cursorRow, cursorCol = 0, 0
+	}
+	parts = append(parts, current)
+	if cursorCol >= textWidth {
+		cursorRow++
+		cursorCol = 0
+	}
+	for cursorRow >= len(parts) {
+		parts = append(parts, nil)
+	}
+	return parts, cursorRow, cursorCol
+}
+
 func composer(s Snapshot, u UIState, l layout) ([]line, int, int, int, string) {
 	label := "you"
 	command := strings.HasPrefix(u.Input, "/") && !u.Pasted
@@ -775,67 +838,9 @@ func composer(s Snapshot, u UIState, l layout) ([]line, int, int, int, string) {
 			placeholder = "会話の開始に失敗しました。原因を確認してください"
 		}
 	}
-	var parts []line
-	row, col, pos, cursorRow, cursorCol := 0, 0, 0, 0, 0
-	current := line(nil)
-	// Cursor positions are byte offsets, wrapping uses cell widths. Avoid
-	// sentence/word lookahead and splitting each glyph a second time.
-	rest, state := SafeText(input), -1
-	for len(rest) > 0 {
-		str, tail, w, next := uniseg.FirstGraphemeClusterInString(rest, state)
-		rest, state = tail, next
-		start, end := pos, pos+len(str)
-		if str == "\t" {
-			w = 4
-		}
-		if str != "\n" && col+w > textWidth {
-			parts = append(parts, current)
-			current = nil
-			row++
-			col = 0
-		}
-		if cursor >= start && cursor < end {
-			cursorRow, cursorCol = row, col
-		}
-		if str == "\n" {
-			parts = append(parts, current)
-			current = nil
-			row++
-			col = 0
-		} else {
-			if w > textWidth {
-				str = "�"
-				w = 1
-			}
-			color := normal
-			if u.Selected {
-				color.reverse = true
-			}
-			if str == "\t" {
-				for range 4 {
-					current = append(current, glyph{text: " ", width: 1, style: color})
-				}
-			} else {
-				current = append(current, glyph{text: str, width: w, style: color})
-			}
-			col += w
-		}
-		pos = end
-		if cursor == end {
-			cursorRow, cursorCol = row, col
-		}
-	}
-	if pos == 0 {
-		cursorRow, cursorCol = 0, 0
-	}
-	parts = append(parts, current)
-	if cursorCol >= textWidth {
-		cursorRow++
-		cursorCol = 0
-	}
-	for cursorRow >= len(parts) {
-		parts = append(parts, nil)
-	}
+	color := normal
+	color.reverse = u.Selected
+	parts, cursorRow, cursorCol := editorLines(input, cursor, textWidth, color)
 	limit := max(1, min(8, l.height/5))
 	start := max(0, cursorRow-limit+1)
 	end := min(len(parts), start+limit)

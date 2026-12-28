@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/unreallabsai/unreal-agent/cmd/internal/agentrunner"
@@ -206,5 +207,87 @@ func TestBuiltinChildWithoutRoleSettingsKeepsTemplateDefault(t *testing.T) {
 	selection := sessionstore.SelectionFromConfiguration(chosen.Runtime)
 	if selection == nil || selection.Provider != "openai-codex" || selection.Model != leadModel || selection.Effort != "medium" || chosen.Layer != "lead" {
 		t.Fatalf("built-in default changed: layer=%q selection=%+v", chosen.Layer, selection)
+	}
+}
+
+// A continue reuses the complete start plan, including the original lead
+// instructions and the worker settings as they were at the time.
+func TestBuiltinLeadReplaysBeforeTaskTitles(t *testing.T) {
+	f := newChildRoleFixture(t)
+	base := f.childTemplateForRole(t, "lead")
+	base.Subagents = map[string]subagent.Template{
+		"worker-low": f.childTemplateForRole(t, "worker-low"),
+		"collector":  f.childTemplateForRole(t, "collector"),
+	}
+	validate := childTemplateValidator(f.c)
+	resolve := childRuntimeResolverForLayer(f.c, f.scope, "main")
+	for _, tc := range []struct {
+		name    string
+		request *subagent.RuntimeRequest
+	}{
+		{"saved roles", nil},
+		{"provider override", &subagent.RuntimeRequest{Provider: opencodego.ProviderID, Model: workerModel, Effort: "low"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current, err := resolve(t.Context(), f.parent, "lead", base, tc.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = validate(base, current); err != nil {
+				t.Fatal("current lead", err)
+			}
+			var run agentrunner.RuntimeIdentity
+			if err = json.Unmarshal(current.Runtime, &run); err != nil {
+				t.Fatal(err)
+			}
+			const title = "- For a Japanese task, set its title to 4–8 kanji describing the target and action (e.g. 会話履歴復元). Reuse it on retries and keep full instructions in the task.\n"
+			if !strings.Contains(run.SystemPrompt, title) {
+				t.Fatal("new lead omitted task titles")
+			}
+			run.SystemPrompt = strings.Replace(run.SystemPrompt, title, "", 1)
+			recorded := current
+			recorded.Runtime, err = json.Marshal(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := string(recorded.Runtime)
+			if err = validate(base, recorded); err != nil {
+				t.Fatal("previous lead", err)
+			}
+			if string(recorded.Runtime) != before {
+				t.Fatal("recorded prompt rewritten")
+			}
+			operator := f.c
+			operator.BuiltinSubagents = false
+			validateOperator := childTemplateValidator(operator)
+			if err := validateOperator(current, current); err != nil {
+				t.Fatal("exact operator instructions", err)
+			}
+			if validateOperator(current, recorded) == nil {
+				t.Fatal("accepted change to operator instructions")
+			}
+			changed := recorded
+			changed.Policy.NetworkUnrestricted = true
+			if validate(base, changed) == nil {
+				t.Fatal("accepted changed permissions")
+			}
+			for _, field := range []string{"endpoint", "instructions"} {
+				modified := run
+				switch field {
+				case "endpoint":
+					modified.Provider.Endpoint = "https://other.invalid"
+				case "instructions":
+					modified.SystemPrompt += "\nOther instructions."
+				}
+				changed = recorded
+				changed.Runtime, err = json.Marshal(modified)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if validate(base, changed) == nil {
+					t.Fatalf("accepted changed %s", field)
+				}
+			}
+		})
 	}
 }

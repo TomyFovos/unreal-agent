@@ -135,6 +135,7 @@ func (s *Session) clearStoppedHistory() {
 	s.operations = nil
 	s.terminalOperations = nil
 	s.remoteOperations = nil
+	s.remoteLog.recent = nil
 	s.submissions = nil
 	s.historyState = HistoryState{}
 	s.questions = nil
@@ -183,11 +184,13 @@ func (s *Session) loadStopped(ctx context.Context) (unload func(), err error) {
 		return nil, err
 	}
 	opRevision, epoch, active, pending := s.operationRevision, s.progressEpoch, s.selection, s.pendingSelection
+	remoteRevision := s.remoteLog.revision
 	s.setStoppedHistory(prefix)
 	s.restoreItems(items)
 	for _, op := range operations {
 		s.setOperation(op)
 	}
+	s.remoteLog.revision = remoteRevision
 	s.operationRevision, s.progressEpoch, s.selection, s.pendingSelection = opRevision, epoch, active, pending
 	s.usageWait = nil
 	return s.clearStoppedHistory, nil

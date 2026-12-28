@@ -98,34 +98,33 @@ func reviewChoice(t Theme, w int, focused bool, label string) line {
 	return joined(row, reviewSpaces(w-row.width(), st))
 }
 
-// The free answer is a single horizontal editor. Keep the terminal cursor
-// inside the row at both ends, including when a wide glyph reaches its edge.
-func reviewInput(t Theme, w int, e *Editor, placeholder string) (line, int) {
+// Show the lines around the insertion point without scrolling the question.
+func reviewInput(t Theme, w, limit int, e *Editor, placeholder string) ([]line, int, int) {
 	st := visualStyle(modalFocus)
 	prefix := textLine(t.symbol("› ", "> "), style{fg: stateYou, bg: st.bg}).clip(max(0, w-1))
-	value := strings.ReplaceAll(e.Text(), "\n", " ")
 	text := st
 	text.reverse = e.Selected
-	n := w - prefix.width()
-	before := textLine(value[:min(e.cursor, len(value))], text)
-	start := len(before)
-	col := 0
-	for start > 0 && col+before[start-1].width < n {
-		start--
-		col += before[start].width
+	parts, row, col := editorLines(e.Text(), e.cursor, max(1, w-prefix.width()-1), text)
+	if len(e.data) == 0 {
+		parts[0] = textLine(placeholder, style{fg: dimColor, bg: st.bg})
 	}
-	part := joined(before[start:], textLine(value[min(e.cursor, len(value)):], text))
-	if value == "" {
-		part = textLine(placeholder, style{fg: dimColor, bg: st.bg})
+	start := max(0, row-limit+1)
+	rows := parts[start:min(len(parts), start+limit)]
+	for i, part := range rows {
+		mark := prefix
+		if i > 0 {
+			mark = reviewSpaces(prefix.width(), st)
+		}
+		field := joined(mark, part).clip(w)
+		rows[i] = joined(field, reviewSpaces(w-field.width(), st))
 	}
-	row := joined(prefix, part.clip(n))
-	return joined(row, reviewSpaces(w-row.width(), st)), prefix.width() + col
+	return rows, row - start, min(w-1, prefix.width()+col)
 }
 
 type reviewBounds struct {
 	x, y, w, h                                 int
 	titleY, closeX, closeEnd, enterX, enterEnd int
-	optionsY, first, count                     int
+	optionsY, first, count, extra              int
 }
 
 func (b reviewBounds) hit(x, y int) (string, int) {
@@ -137,8 +136,8 @@ func (b reviewBounds) hit(x, y int) (string, int) {
 		return "close", 0
 	case y == b.titleY && x >= b.enterX && x < b.enterEnd:
 		return "confirm", 0
-	case x > 0 && x < b.w-1 && y >= b.optionsY && y < b.optionsY+b.count:
-		return "option", b.first + y - b.optionsY
+	case x > 0 && x < b.w-1 && y >= b.optionsY && y < b.optionsY+b.count+b.extra:
+		return "option", b.first + min(y-b.optionsY, b.count-1)
 	}
 	return "", 0
 }
@@ -146,27 +145,34 @@ func (b reviewBounds) hit(x, y int) (string, int) {
 func (b *reviewBounds) heading(r *reviewView, t Theme) line {
 	st := visualStyle(modalBase)
 	fg := modalWarn
-	enter := "Enter 回答"
+	shortcut, action := "Ctrl+Enter", "送信"
+	closeKey := textLine("Esc 閉じる", st)
+	var newline line
 	if r.List {
 		fg = stateMain
-		enter = "Enter 開く"
+		shortcut, action = "Enter", "開く"
+	} else if r.Input != nil {
+		newline = textLine("   Enter 改行", st)
 	}
-	closeKey, enterKey := textLine("Esc 閉じる", st), textLine(enter, st)
+	enterKey := textLine(shortcut+" "+action, st)
 	title := textLine(r.Title, style{fg: fg, bg: modalBase, bold: true})
 	inset := min(2, b.w/8)
 	space := b.w - 2*inset
-	if closeKey.width()+enterKey.width()+title.width()+4 > space {
-		closeKey, enterKey = textLine("Esc", st), textLine("Enter", st)
+	if closeKey.width()+newline.width()+enterKey.width()+title.width()+4 > space {
+		closeKey, enterKey = textLine("Esc", st), textLine(shortcut, st)
+	}
+	if closeKey.width()+newline.width()+enterKey.width()+title.width()+4 > space {
+		newline = nil
 	}
 	if closeKey.width()+enterKey.width()+min(6, title.width())+4 > space {
 		return joined(reviewSpaces(inset, st), title.clip(space))
 	}
 	b.enterEnd = b.w - inset
 	b.enterX = b.enterEnd - enterKey.width()
-	b.closeEnd = b.enterX - 3
+	b.closeEnd = b.enterX - 3 - newline.width()
 	b.closeX = b.closeEnd - closeKey.width()
 	title = title.clip(b.closeX - inset - 1)
-	return joined(reviewSpaces(inset, st), title, reviewSpaces(b.closeX-inset-title.width(), st), closeKey, reviewSpaces(3, st), enterKey)
+	return joined(reviewSpaces(inset, st), title, reviewSpaces(b.closeX-inset-title.width(), st), closeKey, newline, reviewSpaces(3, st), enterKey)
 }
 
 // Keep the options and the answer editor pinned as the user pages through a
@@ -191,16 +197,31 @@ func (f *Frame) paintReview(rows []line, u UIState) {
 			body = append(body, Wrap(label, inner)...)
 		}
 	}
+	st := visualStyle(modalBase)
+	var prefix line
+	var fields []line
+	var cursorRow, cursorCol int
+	if editing {
+		prefix = reviewSpaces(2, st)
+		label := "入力"
+		if len(r.Options) > 0 {
+			prefix = joined(reviewSpaces(1, st), textLine(t.symbol("▌ ", "> "), style{fg: stateYou, bg: modalFocus}))
+			label = r.Options[current]
+		}
+		limit := max(1, min(6, f.Height/4))
+		fields, cursorRow, cursorCol = reviewInput(t, max(1, b.w-2-prefix.width()), limit, r.Input, label)
+		b.extra = len(fields) - 1
+	}
 	gap := min(1, len(body))
-	b.h = min(f.Height, 5+len(body)+gap+count)
+	b.h = min(f.Height, 5+len(body)+gap+count+b.extra)
 	b.x, b.y = (f.Width+1-b.w)/2, (f.Height-b.h)/2
 	// Release decorative rows before removing any content in a small window.
 	headerRows := min(1, b.h-1)
-	b.count = min(count, max(1, b.h-headerRows-gap))
-	free := max(0, b.h-headerRows-b.count-len(body))
+	b.count = min(count, max(1, b.h-headerRows-gap-b.extra))
+	free := max(0, b.h-headerRows-b.count-b.extra-len(body))
 	b.titleY = min(free, 1)
 	bodyY := headerRows + b.titleY + min(1, max(0, free-1))
-	bodyHeight := min(len(body), max(0, b.h-bodyY-b.count))
+	bodyHeight := min(len(body), max(0, b.h-bodyY-b.count-b.extra))
 	b.optionsY = bodyY + bodyHeight + min(gap, max(0, free-2))
 	b.first = max(0, current-b.count+1)
 	f.ReviewBodyHeight = bodyHeight
@@ -208,7 +229,6 @@ func (f *Frame) paintReview(rows []line, u UIState) {
 	offset := min(max(0, r.Offset), f.ReviewMaxOffset)
 
 	front := make([]line, b.h)
-	st := visualStyle(modalBase)
 	if headerRows > 0 {
 		front[b.titleY] = b.heading(r, t)
 	}
@@ -231,14 +251,11 @@ func (f *Frame) paintReview(rows []line, u UIState) {
 			label = r.Options[index]
 		}
 		if editing && focused {
-			prefix := reviewSpaces(2, st)
-			if len(r.Options) > 0 {
-				prefix = joined(reviewSpaces(1, st), textLine(t.symbol("▌ ", "> "), style{fg: stateYou, bg: modalFocus}))
+			for j, field := range fields {
+				front[y+j] = joined(prefix, field)
 			}
-			field, col := reviewInput(t, max(1, b.w-2-prefix.width()), r.Input, label)
-			front[y] = joined(prefix, field)
-			f.CursorX = min(max(0, f.Width-1), b.x+prefix.width()+col)
-			f.CursorY = b.y + y
+			f.CursorX = min(max(0, f.Width-1), b.x+prefix.width()+cursorCol)
+			f.CursorY = b.y + y + cursorRow
 			f.HideCursor = f.Width == 0
 		} else if b.w < 6 {
 			front[y] = textLine(label, st).clip(b.w)
