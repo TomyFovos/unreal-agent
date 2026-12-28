@@ -28,12 +28,15 @@ func withViewer(config gateway.Config, directory string, sharedSubscription func
 	config.Extension = handler
 	return config
 }
-func attachViewer(ctx context.Context, client *gateway.Client, id session.ID, displayFile string) error {
-	release, err := client.ObserveSession(ctx, id)
-	if err == nil {
-		defer release()
-	} else if !errors.Is(err, errors.ErrUnsupported) {
+func attachViewer(parent context.Context, client *gateway.Client, id session.ID, displayFile string) error {
+	ctx, release, err := client.ObserveSessionContext(parent, id)
+	switch {
+	case errors.Is(err, errors.ErrUnsupported):
+		ctx = parent // Legacy Host without an attachment stream.
+	case err != nil:
 		return err
+	default:
+		defer release()
 	}
 	remote := viewer.Remote{ParentID: id, Parent: client, Call: client.Extension, CallPages: client.ExtensionPages}
 	observation := viewer.NewClient(remote, viewer.New(viewer.SubagentOptions()), remote)
@@ -44,7 +47,7 @@ func attachViewer(ctx context.Context, client *gateway.Client, id session.ID, di
 	cancelRead()
 	connections, _ := ctx.Value(launcherConnectionKey{}).(tui.ConnectionStore)
 	usagePath, _ := ctx.Value(launcherSubscriptionKey{}).(string)
-	return tui.Terminal(ctx, tui.Config{Connections: connections, OnLogin: func(id string) { recordSubscriptionLogin(usagePath, id, time.Now().UTC()) }, Client: client, ID: id, Viewer: panel.Snapshot, Command: childStartCommand(client, id, panel.Command), Updates: panel.Updates(),
+	err = tui.Terminal(ctx, tui.Config{Connections: connections, OnLogin: func(id string) { recordSubscriptionLogin(usagePath, id, time.Now().UTC()) }, Client: client, ID: id, Viewer: panel.Snapshot, Command: childStartCommand(client, id, panel.Command), Updates: panel.Updates(),
 		InitialView: initial, DisplayFile: displayFile, AnalysisRead: remoteAnalysisScreen(remote), AnalysisExportRead: remoteAnalysisExport(remote), AnalysisUsage: remote.AnalysisUsage, Spend: remote.Spend,
 		CardReader:           remote,
 		ViewerMemorySnapshot: panel.MemorySnapshot,
@@ -134,4 +137,10 @@ func attachViewer(ctx context.Context, client *gateway.Client, id session.ID, di
 			return analysis.Export(ctx, filepath.Join(root, "unreal-agent", "exports"), format, report)
 		},
 	})
+	// A retired Host is a normal detach, not a failed launch. Keep caller
+	// cancellations and actual terminal errors visible.
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil && parent.Err() == nil {
+		return nil
+	}
+	return err
 }

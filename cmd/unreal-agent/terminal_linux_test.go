@@ -38,6 +38,15 @@ func TestRealTerminalAttachResizeLoginGuidanceAndDetach(t *testing.T) {
 		}
 		return
 	}
+	runTerminalFixture(t, false)
+}
+
+func TestRealTerminalDetachesWhenHostRetires(t *testing.T) {
+	runTerminalFixture(t, true)
+}
+
+func runTerminalFixture(t *testing.T, retire bool) {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ua-pty-")
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +162,30 @@ echo LOGIN-CLI-DONE
 			t.Fatal(e)
 		}
 	}
+	waitExit := func() {
+		t.Helper()
+		waited := make(chan error, 1)
+		go func() { waited <- cmd.Wait() }()
+		select {
+		case e := <-waited:
+			if e != nil {
+				t.Fatal(e)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("detach hung")
+		}
+	}
 	readUntil("入力待ち")
+	if retire {
+		// The old PTY must not stay connected through the next Kit startup.
+		// Closing the Host itself leaves the gateway listener in place.
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		readUntil("\x1b[?1049l")
+		waitExit()
+		return
+	}
 	send("こんにちは\r")
 	readUntil("terminal-response")
 	send("/login\r")
@@ -180,16 +212,8 @@ echo LOGIN-CLI-DONE
 	}
 	time.Sleep(150 * time.Millisecond)
 	send("\x04")
-	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait() }()
-	select {
-	case e := <-waited:
-		if e != nil {
-			t.Fatal(e)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("detach hung")
-	}
+	readUntil("画面だけを閉じました。実行中の作業は続きます。")
+	waitExit()
 	select {
 	case <-current.Done():
 		t.Fatal("terminal exit stopped owner")

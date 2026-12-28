@@ -110,11 +110,16 @@ func Terminal(ctx context.Context, c Config) error {
 	}
 	title := &terminalTitle{}
 	c.title = title
+	detached := false
+	c.onDetach = func() { detached = true }
 	defer func() {
 		leave := terminalWriter{ctx: context.Background(), fd: fd}
 		// Run restores the title itself, unless cancellation stopped its write.
 		_ = title.restore(leave)
 		_, _ = leave.Write([]byte(keyReportsOff + "\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b[?1049l"))
+		if detached && ctx.Err() == nil {
+			_, _ = leave.Write([]byte("画面だけを閉じました。実行中の作業は続きます。\r\n"))
+		}
 	}()
 	if c.Login == nil {
 		c.Login = func(loginCtx context.Context, id string) error {

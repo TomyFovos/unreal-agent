@@ -524,6 +524,7 @@ func startShellProcess(id ID, state ShellState, paths shellPaths) PrimitiveDispa
 			Source:        primitives.SourceID(id),
 			CorrelationID: primitives.CorrelationID(ShellPhaseProcess),
 			Path:          state.Input.Shell,
+			OwnSession:    true,
 			Arguments:     []string{"-c", state.Input.Command},
 			Directory:     state.Input.Directory,
 			StdoutPath:    paths.out,

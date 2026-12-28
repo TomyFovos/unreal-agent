@@ -98,7 +98,7 @@ func ShellCommandDescription(shell string) string {
 	if shell == "/bin/sh" {
 		description += " Use POSIX sh syntax ([ ... ], no Bash [[ ... ]] or arrays)."
 	}
-	return description
+	return description + " Prefer grep/glob on a specific project path. Avoid duplicate scans of home or the workspace root."
 }
 
 func maxOutputLengthSchema() map[string]any {

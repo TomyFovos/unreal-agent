@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -43,6 +45,9 @@ type ProcessStartRequest struct {
 	Directory   string
 	Environment []string
 	Pipes       ProcessPipeSet
+	// OwnSession isolates a Linux shell so cancellation also reaches commands
+	// that create their own process groups, such as timeout in a pipeline.
+	OwnSession bool
 	// Output capture paths must be absolute, name existing regular files, and
 	// are truncated before start. Each is mutually exclusive with its pipe.
 	StdoutPath string
@@ -494,10 +499,13 @@ func awaitProcessCompletion(
 			)
 			return <-waitCompleted, false, completionErr
 		}
+		peers := otherSessionMembers(process)
+		defer peers.release()
 		cancellationErr := terminateProcess(
 			process,
 			pipes,
 			gracePeriod,
+			peers...,
 		)
 		return <-waitCompleted, true, cancellationErr
 	}
@@ -613,7 +621,8 @@ func prepareProcess(request ProcessStartRequest) (*exec.Cmd, processPipes, error
 	command := exec.Command(request.Path, request.Arguments...)
 	command.Dir = request.Directory
 	command.Env = request.Environment
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownSession := runtime.GOOS == "linux" && request.OwnSession
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: !ownSession, Setsid: ownSession}
 	if pipes.stdinRead != nil {
 		command.Stdin = pipes.stdinRead
 	}
@@ -768,13 +777,84 @@ func (pipes processParentPipes) closeOutput() error {
 	return errors.Join(closeProcessFile(pipes.stdout), closeProcessFile(pipes.stderr))
 }
 
+// A shell can split a pipeline into multiple groups. Only scan on cancellation,
+// and only for an invocation leading its own session. Other primitives share
+// the caller's session and must never clean up the caller's other commands.
+type sessionMembers []*os.Process
+
+func otherSessionMembers(leader *os.Process) sessionMembers {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	if sid, err := unix.Getsid(leader.Pid); err != nil || sid != leader.Pid {
+		return nil
+	}
+	dir, err := os.Open("/proc")
+	if err != nil {
+		return nil // Keep the existing group shutdown without procfs.
+	}
+	defer dir.Close()
+	names, _ := dir.Readdirnames(0)
+	var members sessionMembers
+	for _, name := range names {
+		pid, err := strconv.Atoi(name)
+		if err != nil || pid == leader.Pid {
+			continue
+		}
+		if sid, err := unix.Getsid(pid); err != nil || sid != leader.Pid {
+			continue
+		}
+		if group, err := unix.Getpgid(pid); err != nil || group == leader.Pid {
+			continue
+		}
+		child, err := os.FindProcess(pid)
+		if err == nil {
+			members = append(members, child)
+		}
+	}
+	return members
+}
+
+func (members sessionMembers) release() {
+	for _, p := range members {
+		_ = p.Release()
+	}
+}
+
+func (members sessionMembers) signal(leader int, sig syscall.Signal) error {
+	var result error
+	for _, p := range members {
+		// Check ownership again after acquiring the process handle, including
+		// escalation after the grace period. Never signal a different session.
+		if sid, err := unix.Getsid(p.Pid); err != nil || sid != leader {
+			continue
+		}
+		if err := p.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}
+
+func (members sessionMembers) exited() bool {
+	for _, p := range members {
+		if !processWaitCompleted(p) {
+			return false
+		}
+	}
+	return true
+}
+
 func terminateProcess(
 	process *os.Process,
 	pipes processParentPipes,
 	gracePeriod time.Duration,
+	peers ...*os.Process,
 ) error {
+	members := sessionMembers(peers)
 	termErr := signalProcessInvocation(process, syscall.SIGTERM)
-	exited, waitErr := waitForProcessInvocation(process, gracePeriod)
+	memberErr := members.signal(process.Pid, syscall.SIGTERM)
+	exited, waitErr := waitForProcessInvocation(process, gracePeriod, peers...)
 	// Unlike Darwin's exiting-member check, this forgives EPERM only after confirmed completion.
 	if exited && errors.Is(termErr, syscall.EPERM) {
 		termErr = nil
@@ -782,8 +862,9 @@ func terminateProcess(
 	var killErr error
 	if !exited {
 		killErr = signalProcessInvocation(process, syscall.SIGKILL)
+		memberErr = errors.Join(memberErr, members.signal(process.Pid, syscall.SIGKILL))
 	}
-	return errors.Join(termErr, waitErr, killErr, pipes.closeAll())
+	return errors.Join(termErr, memberErr, waitErr, killErr, pipes.closeAll())
 }
 
 func signalProcessInvocation(process *os.Process, signal syscall.Signal) error {
@@ -806,6 +887,7 @@ func signalProcessInvocation(process *os.Process, signal syscall.Signal) error {
 func waitForProcessInvocation(
 	process *os.Process,
 	gracePeriod time.Duration,
+	peers ...*os.Process,
 ) (bool, error) {
 	deadline := time.Now().Add(gracePeriod)
 	delay := time.Millisecond
@@ -814,7 +896,7 @@ func waitForProcessInvocation(
 		if err != nil {
 			return false, err
 		}
-		if !groupExists && processWaitCompleted(process) {
+		if !groupExists && processWaitCompleted(process) && sessionMembers(peers).exited() {
 			return true, nil
 		}
 

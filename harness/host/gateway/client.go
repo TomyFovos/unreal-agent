@@ -144,11 +144,20 @@ func (c *Client) Inspect(ctx context.Context, id session.ID, after sessionstore.
 // ObserveSession registers one read-only attachment until cancel or ctx ends.
 // It is separate from Subscribe, whose terminal frame still ends that stream.
 func (c *Client) ObserveSession(ctx context.Context, id session.ID) (func(), error) {
+	_, release, err := c.ObserveSessionContext(ctx, id)
+	return release, err
+}
+
+// ObserveSessionContext also exposes the lifetime of the attachment to this
+// Host. The dedicated observe-session stream survives subscription gaps, a
+// stopped Session and /resume. It ends when the Host retires or the attachment
+// is released. A new Host at the same socket needs a fresh viewer.
+func (c *Client) ObserveSessionContext(ctx context.Context, id session.ID) (context.Context, func(), error) {
 	ctx, cancel := context.WithCancel(ctx)
 	response, decoder, err := c.connect(ctx, "observe-session", request{ID: id})
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, nil, err
 	}
 	_, err = next(decoder)
 	decoder.release()
@@ -157,16 +166,16 @@ func (c *Client) ObserveSession(ctx context.Context, id session.ID) (func(), err
 		response.Body.Close()
 		var e *Error
 		if errors.As(err, &e) && e.Code == "unknown_method" {
-			return nil, errors.ErrUnsupported
+			return nil, nil, errors.ErrUnsupported
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	closeStream := sync.OnceFunc(func() { cancel(); response.Body.Close() })
 	go func() {
 		defer closeStream()
 		_, _ = io.Copy(io.Discard, response.Body)
 	}()
-	return closeStream, nil
+	return ctx, closeStream, nil
 }
 
 func (c *Client) ObservePages(ctx context.Context, id session.ID, recent int, consume func(host.View) error) error {

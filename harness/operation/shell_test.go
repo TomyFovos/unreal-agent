@@ -132,7 +132,7 @@ func TestShellActorStartsShellDirectlyWithCapturePaths(t *testing.T) {
 
 	request := oneDispatchData[primitives.ProcessStartRequest](t, step, primitives.PrimitiveDispatchProcessStart)
 	directory := filepath.Join(baseDirectory, string(current.ID))
-	if request.Path != "/bin/zsh" ||
+	if !request.OwnSession || request.Path != "/bin/zsh" ||
 		!slices.Equal(request.Arguments, []string{"-c", "printf direct"}) ||
 		request.Directory != "/tmp" ||
 		request.Environment != nil ||

@@ -108,7 +108,7 @@ func TestRegistryOwnsCanonicalBashDefinition(t *testing.T) {
 	want := llm.Tool{
 		Type:        llm.ToolFunction,
 		Name:        BashName,
-		Description: "Run /bin/sh -c in background. Independent calls may run in parallel; children are killed on shell exit. Use POSIX sh syntax ([ ... ], no Bash [[ ... ]] or arrays).",
+		Description: "Run /bin/sh -c in background. Independent calls may run in parallel; children are killed on shell exit. Use POSIX sh syntax ([ ... ], no Bash [[ ... ]] or arrays). Prefer grep/glob on a specific project path. Avoid duplicate scans of home or the workspace root.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

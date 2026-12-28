@@ -96,7 +96,8 @@ type Config struct {
 	// this run and are not saved.
 	DisplayFile string
 	// title is shared with Terminal, which restores it when Run could not.
-	title *terminalTitle
+	title    *terminalTitle
+	onDetach func()
 }
 type commandResult struct {
 	answerTo             string
@@ -198,6 +199,16 @@ func Run(ctx context.Context, c Config) error {
 		}
 		return current
 	}
+	// Only an explicit detach from a live session should claim that work
+	// continues. EOF, a stopped session and Host retirement are different.
+	detach := func() {
+		if c.onDetach != nil {
+			if s := snapshot(); s.Connected && s.Running {
+				c.onDetach()
+			}
+		}
+	}
+
 	if c.RuntimeCapabilities != nil {
 		if health, err := c.RuntimeCapabilities(ctx); err == nil {
 			m.setCapabilities(health)
@@ -520,7 +531,7 @@ func Run(ctx context.Context, c Config) error {
 				} else if observedRunning == s.Generation {
 					observedRunning = ""
 					if s.Failure == "" && u.Notification.Kind != "error" {
-						notice("停止しました。", "")
+						notice("この会話を停止しました。", "")
 					}
 				}
 			}
@@ -877,7 +888,11 @@ func Run(ctx context.Context, c Config) error {
 			}
 			dirty = true
 		case key, ok := <-nextKeys(queued, c.Keys):
-			if !ok || key.Name == "detach" {
+			if !ok {
+				return nil
+			}
+			if key.Name == "detach" {
+				detach()
 				return nil
 			}
 			if u.usageOpen() {
@@ -1256,6 +1271,7 @@ func Run(ctx context.Context, c Config) error {
 							continue
 						}
 						if p.Commands[0] == "/detach" {
+							detach()
 							return nil
 						}
 						start("会話を再開中", func(ctx context.Context) commandResult {

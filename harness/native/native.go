@@ -236,19 +236,25 @@ func (e Executor) search(ctx context.Context, r Request) Result {
 	if r.ContextLines > 0 {
 		r.MaxBytes = min(r.MaxBytes, maxFileOutputBytes)
 	}
-	regex, _ := regexp.Compile(r.Pattern)
-	pattern := r.Glob
+	var regex *regexp.Regexp
+	if r.Action == "grep" {
+		regex, _ = regexp.Compile(r.Pattern)
+	}
+	pattern := filepath.ToSlash(r.Glob)
 	if pattern == "" {
 		pattern = "**"
 	}
-	queue := []string{r.Path}
+	type directory struct {
+		path, remaining string
+	}
+	queue := []directory{{r.Path, pattern}}
 	bytes := 0
 	for len(queue) > 0 {
 		if ctx.Err() != nil {
 			out.Code = "canceled"
 			return out
 		}
-		dir := queue[0]
+		dir, remaining := queue[0].path, queue[0].remaining
 		queue = queue[1:]
 		entries, err := e.Files.ReadDir(ctx, dir)
 		if err != nil {
@@ -266,14 +272,44 @@ func (e Executor) search(ctx context.Context, r Request) Result {
 			out.Denial = permission.Failure(err)
 			return out
 		}
+		// Before the first **, each directory must consume exactly one
+		// segment and leave a segment for a file. Once ** is reached any
+		// descendant may match, so keep the recursive suffix intact.
+		head, tail, more := strings.Cut(remaining, "/")
 		for _, entry := range entries {
-			relative := filepath.Join(dir, entry.Name)
+			if ctx.Err() != nil {
+				out.Code = "canceled"
+				return out
+			}
 			if entry.Directory {
-				queue = append(queue, relative)
+				next := remaining
+				if head != "**" {
+					if !more {
+						continue
+					}
+					if ok, _ := filepath.Match(head, entry.Name); !ok {
+						continue
+					}
+					next = tail
+				}
+				queue = append(queue, directory{filepath.Join(dir, entry.Name), next})
 				continue
 			}
-			scope, _ := filepath.Rel(r.Path, relative)
-			matches, _ := MatchGlob(pattern, scope)
+			relative := filepath.Join(dir, entry.Name)
+			// A single filename pattern (also after **/) needs no path
+			// reconstruction or recursive matcher.
+			var matches bool
+			switch {
+			case remaining == "**":
+				matches = true
+			case !more:
+				matches, _ = filepath.Match(head, entry.Name)
+			case head == "**" && !strings.Contains(tail, "/"):
+				matches, _ = filepath.Match(tail, entry.Name)
+			default:
+				scope, _ := filepath.Rel(r.Path, relative)
+				matches, _ = MatchGlob(pattern, scope)
+			}
 			if !matches {
 				continue
 			}

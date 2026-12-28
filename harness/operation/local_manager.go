@@ -545,7 +545,12 @@ func startLocalPrimitive(
 		if !ok {
 			return fmt.Errorf("process.start dispatch data is %T, want primitives.ProcessStartRequest", dispatch.Data)
 		}
-		primitives.StartProcess(ctx, request, events)
+		if request.CorrelationID == primitives.CorrelationID(ShellPhaseProcess) && len(request.Arguments) == 2 &&
+			request.Arguments[0] == "-c" && permission.RecursiveSearch(request.Arguments[1]) {
+			go runSearch(ctx, request, events, searchBudget)
+		} else {
+			primitives.StartProcess(ctx, request, events)
+		}
 
 	case primitives.PrimitiveDispatchCompute:
 		request, ok := dispatch.Data.(primitives.ComputeRequest)

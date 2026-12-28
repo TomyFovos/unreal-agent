@@ -516,7 +516,7 @@ func NewRuntimeFactory(c RuntimeConfig) (host.Factory, jsontext.Value, error) {
 			builder.SetModel(llm.Model{ID: choice.Model, ReasoningEffort: choice.Effort, Fast: choice.Fast})
 			return nil
 		}
-		return host.Runtime{ReplyPath: c.ReplyPath, AfterRestore: configured.AfterRestore, RetainOperation: configured.RetainOperation, InterruptedInput: configured.InterruptedInput, CompletedInput: configured.CompletedInput, ContextEngine: engine, Selection: &base, ValidateSelection: validate, ApplySelection: apply, RewriteSelection: c.RewriteSelectionToLatest, WarmSelectionCatalog: c.WarmSelectionCatalog, BeforeGeneration: refreshPermission, Builder: builder, LLM: client, Tools: registry, Operations: operation.NewLocalOperationManager(ctx, configured.RemoteJobs...), Close: closeRuntime}, nil
+		return host.Runtime{ReplyPath: c.ReplyPath, AfterRestore: configured.AfterRestore, RetainOperation: configured.RetainOperation, InterruptedInput: configured.InterruptedInput, CompletedInput: configured.CompletedInput, ContextEngine: engine, Selection: &base, ValidateSelection: validate, ApplySelection: apply, RewriteSelection: c.RewriteSelectionToLatest, WarmSelectionCatalog: c.WarmSelectionCatalog, BeforeGeneration: refreshPermission, Builder: builder, LLM: client, Tools: registry, Operations: operation.NewLocalOperationManager(operation.WithSearchDirectory(ctx, filepath.Dir(operationDirectory)), configured.RemoteJobs...), Close: closeRuntime}, nil
 
 	}
 	return factory, identity, nil

@@ -52,7 +52,7 @@ func TestGatewayObservationLivesPastTerminalEventUntilDetach(t *testing.T) {
 	defer first()
 	secondCtx, disconnect := context.WithCancel(ctx)
 	defer disconnect()
-	second, err := client.ObserveSession(secondCtx, "observed")
+	secondViewer, second, err := client.ObserveSessionContext(secondCtx, "observed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,13 @@ func TestGatewayObservationLivesPastTerminalEventUntilDetach(t *testing.T) {
 	if got := owner.MemorySnapshot().Sessions; got.Stopped != 1 || got.Items == 0 {
 		t.Fatal("first of two viewers evicted stopped Session", got)
 	}
+	if secondViewer.Err() != nil {
+		t.Fatal("session stop or other viewer detach ended this attachment")
+	}
 	disconnect()
+	if secondViewer.Err() == nil {
+		t.Fatal("caller cancellation did not reach its viewer")
+	}
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for owner.MemorySnapshot().Sessions != (host.SessionMemorySnapshot{}) {
@@ -103,7 +109,7 @@ func TestGatewayObservationLivesPastTerminalEventUntilDetach(t *testing.T) {
 	if err != nil || version.Generation != terminal.Generation || version.Revision != terminal.Revision {
 		t.Fatal("release changed observation identity", version, err)
 	}
-	reconnected, err := client.ObserveSession(ctx, s.ID)
+	attached, reconnected, err := client.ObserveSessionContext(ctx, s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,5 +121,19 @@ func TestGatewayObservationLivesPastTerminalEventUntilDetach(t *testing.T) {
 	resumed, err := client.Open(ctx, host.Resume, s.ID)
 	if err != nil || !resumed.Running || resumed.Generation == v.Generation {
 		t.Fatal("explicit resume did not replace stopped generation", err)
+	}
+	if attached.Err() != nil {
+		t.Fatal("resume detached the viewer")
+	}
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-attached.Done():
+		if ctx.Err() != nil {
+			t.Fatal("viewer waited for caller to exit")
+		}
+	case <-ctx.Done():
+		t.Fatal("Host shutdown did not release viewer")
 	}
 }

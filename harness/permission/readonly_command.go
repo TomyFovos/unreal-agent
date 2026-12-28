@@ -37,6 +37,10 @@ var forLoop = regexp.MustCompile(`for ([A-Za-z_][A-Za-z0-9_]*) in ([^;\n]*);\s*d
 // runs: the words are literal, and BODY with each word in place of $NAME must
 // be read-only. A loop that passes stands as `true` in the rest of the line.
 func expandForLoops(command string) (string, bool) {
+	return expandForLoopsMatching(command, nil)
+}
+
+func expandForLoopsMatching(command string, visit func(string)) (string, bool) {
 	ok := true
 	command = forLoop.ReplaceAllStringFunc(command, func(loop string) string {
 		m := forLoop.FindStringSubmatch(loop)
@@ -47,8 +51,11 @@ func expandForLoops(command string) (string, bool) {
 		}
 		name := regexp.MustCompile(`\$\{?` + m[1] + `\b\}?`)
 		for _, w := range lists[0] {
-			if w.glob || strings.ContainsAny(w.text, "'\"$`\\ \t") || !ReadOnlyCommand(name.ReplaceAllLiteralString(m[3], w.text)) {
+			body := name.ReplaceAllLiteralString(m[3], w.text)
+			if w.glob || strings.ContainsAny(w.text, "'\"$`\\ \t") || !ReadOnlyCommand(body) {
 				ok = false
+			} else if visit != nil {
+				visit(body)
 			}
 		}
 		return "true"
