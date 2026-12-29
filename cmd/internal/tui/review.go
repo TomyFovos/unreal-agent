@@ -21,6 +21,7 @@ type reviewView struct {
 	Options           []string
 	Selection, Offset int
 	Input             *Editor
+	page              *reviewPage
 }
 
 // Reuse the empty view on idle frames so the input cache stays hot.
@@ -48,6 +49,7 @@ type reviewState struct {
 	list       bool
 	index      int
 	active     *questionDraft
+	page       reviewPage
 	// Returning from an execution prompt must not drop a settings menu.
 	previous      *Picker
 	previousSheet *Sheet
@@ -63,6 +65,7 @@ func (r *reviewState) clear() {
 
 func (r *reviewState) close() {
 	r.active = nil
+	r.page = reviewPage{}
 	r.list = false
 }
 
@@ -254,6 +257,7 @@ func (r *reviewState) sync(s Snapshot, u *UIState, idle bool) {
 	} else if d := r.active; d != nil {
 		view.Open = true
 		view.Title, view.Body = "!  要確認", d.body
+		view.page = &r.page
 		view.Options, view.Selection, view.Offset = d.choices, d.choice, d.offset
 		if d.free() {
 			view.Input = &d.input

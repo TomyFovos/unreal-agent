@@ -142,7 +142,7 @@ func (b reviewBounds) hit(x, y int) (string, int) {
 	return "", 0
 }
 
-func (b *reviewBounds) heading(r *reviewView, t Theme) line {
+func (b *reviewBounds) heading(r *reviewView, t Theme, start, visible, total int) line {
 	st := visualStyle(modalBase)
 	fg := modalWarn
 	shortcut, action := "Ctrl+Enter", "送信"
@@ -158,6 +158,15 @@ func (b *reviewBounds) heading(r *reviewView, t Theme) line {
 	title := textLine(r.Title, style{fg: fg, bg: modalBase, bold: true})
 	inset := min(2, b.w/8)
 	space := b.w - 2*inset
+	if visible > 0 && total > visible {
+		for _, hint := range []string{"PgUp/PgDn  ", ""} {
+			position := textLine(fmt.Sprintf("   %s%d-%d/%d", hint, start+1, start+visible, total), st)
+			if title.width()+position.width()+closeKey.width()+newline.width()+enterKey.width()+4 <= space {
+				title = joined(title, position)
+				break
+			}
+		}
+	}
 	if closeKey.width()+newline.width()+enterKey.width()+title.width()+4 > space {
 		closeKey, enterKey = textLine("Esc", st), textLine(shortcut, st)
 	}
@@ -175,6 +184,63 @@ func (b *reviewBounds) heading(r *reviewView, t Theme) line {
 	return joined(reviewSpaces(inset, st), title, reviewSpaces(b.closeX-inset-title.width(), st), closeKey, newline, reviewSpaces(3, st), enterKey)
 }
 
+// The modal has a different width from the conversation. Keep one layout
+// while it is open, independent of changes to the answer or background.
+type reviewPage struct {
+	cachedDraft
+	width int
+}
+
+func (r *reviewView) questionPage(screen int, t Theme) (int, []bodyLine) {
+	room := max(1, screen-3)
+	const compact = 68
+	if r.Body == "" {
+		return min(compact, room), nil
+	}
+	// Use the space normally available to the conversation and its gutter.
+	// Short questions keep their old size, even on very wide terminals.
+	chat, gap, _ := defaultSplitWidths(screen)
+	limit := min(room, 4+max(chatReadingColumns, min(chat+gap, 2*chatReadingColumns)))
+	key := draftKey{text: r.Body, width: limit, plain: t.Plain, noColor: t.NoColor, ascii: t.ASCII, unsafeLinks: true}
+	if r.page != nil && r.page.key == key {
+		return r.page.width, r.page.rows
+	}
+	rows := entryBody(Entry{Role: "agent", Text: r.Body, UnsafeLinks: true}, max(1, limit-4), t)
+	width := compact
+	for _, row := range rows {
+		width = max(width, row.text.width()+4)
+	}
+	width = min(width, limit)
+	if r.page != nil {
+		*r.page = reviewPage{cachedDraft: cachedDraft{key: key, rows: rows}, width: width}
+	}
+	return width, rows
+}
+
+// Reuse one row for visible Markdown. Table separators may share glyphs
+// across rows, so never change the styles in the cached layout itself.
+func reviewBodyRow(dst line, row bodyLine, t Theme, above, below bool) line {
+	marker := "  "
+	if row.seam != "" {
+		marker = row.seam + " "
+	}
+	if above {
+		marker = t.symbol("↑ ", "^ ")
+	}
+	if below {
+		marker = t.symbol("↓ ", "v ")
+	}
+	dst = append(dst[:0], textLine(marker, visualStyle(modalBase))...)
+	dst = append(dst, row.text...)
+	for i := range dst {
+		dst[i].style.bg = modalBase
+		if dst[i].style.fg == colorNone {
+			dst[i].style.fg = stateMain
+		}
+	}
+	return dst
+}
+
 // Keep the options and the answer editor pinned as the user pages through a
 // long question. Large lists follow Selection independently from that offset.
 func (f *Frame) paintReview(rows []line, u UIState) {
@@ -182,19 +248,17 @@ func (f *Frame) paintReview(rows []line, u UIState) {
 	t.Hyperlinks = false
 	f.HideCursor = true
 	f.CursorX, f.CursorY = 0, 0
-	b := reviewBounds{w: min(68, max(1, f.Width-3))}
+	width, body := r.questionPage(f.Width, t)
+	b := reviewBounds{w: width}
 	inner := max(1, b.w-4)
-	var body []string
-	if r.Body != "" {
-		body = Wrap(r.Body, inner)
-	}
 	count := max(1, len(r.Options))
 	current := min(max(0, r.Selection), count-1)
 	editing := r.Input != nil && current == count-1 && !r.List
 	if !r.List && !editing && len(r.Options) > 0 {
 		label := r.Options[current]
 		if strings.Contains(label, "\n") || textLine(label, normal).width() > b.w-6 {
-			body = append(body, Wrap(label, inner)...)
+			// The option is shown verbatim, as it will be submitted.
+			body = append(body[:len(body):len(body)], entryBody(Entry{Text: label, UnsafeLinks: true}, inner, t)...)
 		}
 	}
 	st := visualStyle(modalBase)
@@ -213,15 +277,25 @@ func (f *Frame) paintReview(rows []line, u UIState) {
 		b.extra = len(fields) - 1
 	}
 	gap := min(1, len(body))
-	b.h = min(f.Height, 5+len(body)+gap+count+b.extra)
+	// Add one spacer per additional row, inside first and then outside.
+	// Growing the terminal must not suddenly hide lines of the question.
+	height, padding := f.Height, 0
+	if len(body) > 0 {
+		padding = min(6, max(0, height-14))
+		height -= max(0, padding-4)
+	}
+	b.h = min(height, 5+len(body)+gap+count+b.extra)
 	b.x, b.y = (f.Width+1-b.w)/2, (f.Height-b.h)/2
-	// Release decorative rows before removing any content in a small window.
 	headerRows := min(1, b.h-1)
-	b.count = min(count, max(1, b.h-headerRows-gap-b.extra))
-	free := max(0, b.h-headerRows-b.count-b.extra-len(body))
+	space := b.h - headerRows - b.extra
+	// Leave room for the question even when there are many choices.
+	reserve := min(len(body), max(1, space/2))
+	padding = min(padding, 4, max(0, space-reserve-1))
+	b.count = min(count, max(1, space-reserve-padding))
+	free := max(padding, space-b.count-len(body))
 	b.titleY = min(free, 1)
 	bodyY := headerRows + b.titleY + min(1, max(0, free-1))
-	bodyHeight := min(len(body), max(0, b.h-bodyY-b.count-b.extra))
+	bodyHeight := min(len(body), max(0, space-b.count-free))
 	b.optionsY = bodyY + bodyHeight + min(gap, max(0, free-2))
 	b.first = max(0, current-b.count+1)
 	f.ReviewBodyHeight = bodyHeight
@@ -230,17 +304,7 @@ func (f *Frame) paintReview(rows []line, u UIState) {
 
 	front := make([]line, b.h)
 	if headerRows > 0 {
-		front[b.titleY] = b.heading(r, t)
-	}
-	for i := 0; i < bodyHeight; i++ {
-		marker := "  "
-		if i == 0 && offset > 0 {
-			marker = t.symbol("↑ ", "^ ")
-		}
-		if i == bodyHeight-1 && offset < f.ReviewMaxOffset {
-			marker = t.symbol("↓ ", "v ")
-		}
-		front[bodyY+i] = joined(textLine(marker, st), textLine(body[offset+i], style{fg: stateMain, bg: modalBase, bold: true}))
+		front[b.titleY] = b.heading(r, t, offset, bodyHeight, len(body))
 	}
 	for i := 0; i < b.count; i++ {
 		index := b.first + i
@@ -271,14 +335,21 @@ func (f *Frame) paintReview(rows []line, u UIState) {
 		}
 	}
 	f.ReviewHit = b.hit
+	fill := reviewSpaces(b.w, st)
+	scratch := make(line, 0, b.w)
 	for y := 0; y < f.Height; y++ {
 		var row, face line
 		if y < len(rows) {
 			row = rows[y].clip(f.Width)
 		}
 		if y >= b.y && y < b.y+b.h {
-			face = front[y-b.y].clip(b.w)
-			face = joined(face, reviewSpaces(b.w-face.width(), st))
+			face = front[y-b.y]
+			if i := y - b.y - bodyY; i >= 0 && i < bodyHeight {
+				scratch = reviewBodyRow(scratch, body[offset+i], t, i == 0 && offset > 0, i == bodyHeight-1 && offset < f.ReviewMaxOffset)
+				face = scratch
+			}
+			face = face.clip(b.w)
+			face = append(face, fill[:b.w-face.width()]...)
 		}
 		f.Lines = append(f.Lines, reviewOverlay(row, face, b.x).clip(f.Width).paint(t))
 	}
