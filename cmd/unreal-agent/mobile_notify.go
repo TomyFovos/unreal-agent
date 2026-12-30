@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,14 @@ const (
 	mobileNotifyApproval = "approval"
 )
 
+// The fixed body text a push notification carries for each kind.
+const (
+	mobilePushApproval = "承認待ちがあります"
+	mobilePushConfirm  = "確認が必要です"
+	mobilePushFailure  = "エラーが発生しました"
+	mobilePushDone     = "応答が完了しました"
+)
+
 // mobileNotifyLimit is the history page every watch read asks for (10章の結果).
 const mobileNotifyLimit = 128
 
@@ -33,10 +42,22 @@ const mobileNotifyLimit = 128
 // events are dropped (3.6).
 const mobileNotifyBuffer = 64
 
+// mobileNotifyReadLimit is the longest one read of a session may take.
+const mobileNotifyReadLimit = 5 * time.Second
+
 // mobileNotifyEvent is one event of 3.5.
 type mobileNotifyEvent struct {
 	Kind    string `json:"kind"`    // "turn" or "approval"
 	Session string `json:"session"` // the same ID GET /sessions lists
+}
+
+// mobilePushEvent is one event of the push side, with the session name for
+// the notification title and the fixed text for its kind.
+type mobilePushEvent struct {
+	Kind        string
+	Session     string
+	SessionName string
+	Body        string
 }
 
 // Inspect and the optional InspectBefore neither start a Host nor resume a session.
@@ -59,6 +80,7 @@ type mobileNotifier struct {
 
 	// Hooks the tests replace (7.1).
 	poll   time.Duration
+	limit  time.Duration
 	list   func(context.Context) ([]mobileSession, error)
 	reader func(socket string) mobileNotifyReader
 
@@ -75,9 +97,11 @@ type mobileNotifyRun struct {
 	subs   map[*mobileNotifySub]struct{}
 }
 
-// mobileNotifySub is one acquired connection (3.6).
+// mobileNotifySub is one acquired connection (3.6). A sub listens to exactly
+// one of the two channels: events for an SSE connection, push for the sender.
 type mobileNotifySub struct {
 	events chan mobileNotifyEvent
+	push   chan mobilePushEvent
 	run    *mobileNotifyRun
 }
 
@@ -86,6 +110,7 @@ func newMobileNotifier(b *mobileBridge) *mobileNotifier {
 	return &mobileNotifier{
 		bridge: b,
 		poll:   time.Second, // 3.2
+		limit:  mobileNotifyReadLimit,
 		list:   b.listSessions,
 		reader: func(socket string) mobileNotifyReader { return b.client(socket) },
 	}
@@ -98,6 +123,26 @@ func newMobileNotifier(b *mobileBridge) *mobileNotifier {
 // loses its event and never blocks the others (3.6).
 func (n *mobileNotifier) acquire() (<-chan mobileNotifyEvent, func()) {
 	sub := &mobileNotifySub{events: make(chan mobileNotifyEvent, mobileNotifyBuffer)}
+	n.subscribe(sub)
+	var once sync.Once
+	return sub.events, func() {
+		once.Do(func() { n.release(sub) })
+	}
+}
+
+// acquirePush returns the channel of push events for the sender and the
+// function that releases it. It shares the run and its once-guarded release.
+func (n *mobileNotifier) acquirePush() (<-chan mobilePushEvent, func()) {
+	sub := &mobileNotifySub{push: make(chan mobilePushEvent, mobileNotifyBuffer)}
+	n.subscribe(sub)
+	var once sync.Once
+	return sub.push, func() {
+		once.Do(func() { n.release(sub) })
+	}
+}
+
+// subscribe adds one connection to the run, starting the watch on the first.
+func (n *mobileNotifier) subscribe(sub *mobileNotifySub) {
 	n.mu.Lock()
 	if n.run == nil {
 		ctx, cancel := context.WithCancel(n.bridge.ctx)
@@ -107,10 +152,14 @@ func (n *mobileNotifier) acquire() (<-chan mobileNotifyEvent, func()) {
 	sub.run = n.run
 	n.run.subs[sub] = struct{}{}
 	n.mu.Unlock()
-	var once sync.Once
-	return sub.events, func() {
-		once.Do(func() { n.release(sub) })
+}
+
+// readLimit is the timeout of one read; a zero limit means the default.
+func (n *mobileNotifier) readLimit() time.Duration {
+	if n.limit <= 0 {
+		return mobileNotifyReadLimit
 	}
+	return n.limit
 }
 
 // release drops one connection and, for the last, stops the watcher and waits
@@ -225,7 +274,9 @@ func (n *mobileNotifier) observeReader(ctx context.Context, run *mobileNotifyRun
 	var view host.View
 	var err error
 	if state != nil {
-		view, err = reader.Inspect(ctx, name, state.after, mobileNotifyLimit)
+		readCtx, cancel := context.WithTimeout(ctx, n.readLimit())
+		view, err = reader.Inspect(readCtx, name, state.after, mobileNotifyLimit)
+		cancel()
 		if err != nil || !view.Running {
 			delete(states, id)
 			return
@@ -236,13 +287,18 @@ func (n *mobileNotifier) observeReader(ctx context.Context, run *mobileNotifyRun
 		}
 	}
 	if state == nil {
-		if seed, supported := mobileNotifySeedTail(ctx, reader, name); supported {
+		seedCtx, seedCancel := context.WithTimeout(ctx, n.readLimit())
+		seed, supported := mobileNotifySeedTail(seedCtx, reader, name)
+		seedCancel()
+		if supported {
 			if seed != nil {
 				states[id] = seed
 			}
 			return
 		}
-		view, err = reader.Inspect(ctx, name, 0, mobileNotifyLimit)
+		readCtx, cancel := context.WithTimeout(ctx, n.readLimit())
+		view, err = reader.Inspect(readCtx, name, 0, mobileNotifyLimit)
+		cancel()
 	}
 	if err != nil || !view.Running {
 		// 3.2 step 2: a session that cannot be read, or that the Host let go,
@@ -261,7 +317,7 @@ func (n *mobileNotifier) observeReader(ctx context.Context, run *mobileNotifyRun
 		states[id] = state
 		return
 	}
-	var events []mobileNotifyEvent
+	var events []mobilePushEvent
 	latest, err := n.read(ctx, reader, entry, state, &events, view)
 	if err != nil {
 		// Events of the pages before the failure go with what is forgotten.
@@ -271,7 +327,7 @@ func (n *mobileNotifier) observeReader(ctx context.Context, run *mobileNotifyRun
 	pending := mobileNotifyPending(latest.Permissions.Pending)
 	for _, waiting := range latest.Permissions.Pending {
 		if _, known := state.pending[waiting.ID]; !known {
-			events = append(events, mobileNotifyEvent{Kind: mobileNotifyApproval, Session: id})
+			events = append(events, mobilePushEvent{Kind: mobileNotifyApproval, Session: id, SessionName: entry.name, Body: mobilePushApproval})
 		}
 	}
 	state.pending = pending
@@ -282,7 +338,7 @@ func (n *mobileNotifier) observeReader(ctx context.Context, run *mobileNotifyRun
 
 // read consumes one page and every page after it, so a round reads the rest
 // of what it found (3.3, 3.4).
-func (n *mobileNotifier) read(ctx context.Context, reader mobileNotifyReader, entry mobileSession, state *mobileNotifyState, events *[]mobileNotifyEvent, view host.View) (host.View, error) {
+func (n *mobileNotifier) read(ctx context.Context, reader mobileNotifyReader, entry mobileSession, state *mobileNotifyState, events *[]mobilePushEvent, view host.View) (host.View, error) {
 	id := mobileSessionID(entry.state, entry.name)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -294,13 +350,15 @@ func (n *mobileNotifier) read(ctx context.Context, reader mobileNotifyReader, en
 			return host.View{}, errors.New("mobile: notification history changed during scan")
 		}
 		for _, item := range view.History.Items {
-			n.merge(item, state, id, events)
+			n.merge(item, state, id, entry.name, events)
 		}
 		state.after = view.History.NextAfter
 		if !view.History.More {
 			return view, nil
 		}
-		next, err := reader.Inspect(ctx, session.ID(entry.name), view.History.NextAfter, mobileNotifyLimit)
+		readCtx, cancel := context.WithTimeout(ctx, n.readLimit())
+		next, err := reader.Inspect(readCtx, session.ID(entry.name), view.History.NextAfter, mobileNotifyLimit)
+		cancel()
 		if err != nil {
 			return host.View{}, err
 		}
@@ -317,7 +375,7 @@ func mobileForHuman(text string) bool {
 }
 
 // merge folds one history item into the watch (3.4).
-func (n *mobileNotifier) merge(item host.HistoryItem, state *mobileNotifyState, id string, events *[]mobileNotifyEvent) {
+func (n *mobileNotifier) merge(item host.HistoryItem, state *mobileNotifyState, id, sessionName string, events *[]mobilePushEvent) {
 	switch item.Kind {
 	case sessionstore.ItemInput:
 		input, ok := item.Data.(inbox.Input)
@@ -338,7 +396,7 @@ func (n *mobileNotifier) merge(item host.HistoryItem, state *mobileNotifyState, 
 		if !ok {
 			return
 		}
-		tools, human := false, false
+		tools, human, confirm := false, false, false
 		for _, output := range response.Response.Output {
 			if _, ok := output.Data.(llm.ToolCall); ok {
 				tools = true
@@ -347,9 +405,14 @@ func (n *mobileNotifier) merge(item host.HistoryItem, state *mobileNotifyState, 
 			// PC's screen would show as the agent's own words.
 			if message, ok := output.Data.(llm.Message); ok && output.Type == llm.ItemMessage &&
 				(message.Role == "" || message.Role == llm.RoleAssistant) &&
-				(message.Phase == "" || message.Phase == "commentary" || message.Phase == "final" || message.Phase == "final_answer") &&
-				mobileForHuman(displaytext.Message(message.Text)) {
-				human = true
+				(message.Phase == "" || message.Phase == "commentary" || message.Phase == "final" || message.Phase == "final_answer") {
+				text := displaytext.Message(message.Text)
+				if mobileForHuman(text) {
+					human = true
+					if strings.HasPrefix(strings.TrimSpace(text), "【要確認】") {
+						confirm = true
+					}
+				}
 			}
 		}
 		if tools {
@@ -360,21 +423,41 @@ func (n *mobileNotifier) merge(item host.HistoryItem, state *mobileNotifyState, 
 		if state.background && response.Response.Failure == nil && !human {
 			return
 		}
-		*events = append(*events, mobileNotifyEvent{Kind: mobileNotifyTurn, Session: id})
+		body := mobilePushDone
+		switch {
+		case confirm:
+			body = mobilePushConfirm
+		case response.Response.Failure != nil:
+			body = mobilePushFailure
+		}
+		*events = append(*events, mobilePushEvent{Kind: mobileNotifyTurn, Session: id, SessionName: sessionName, Body: body})
 	}
 }
 
 // publish hands an event to every acquired connection in the order found. A
 // connection that is behind loses the event and never blocks the others
-// (3.6).
-func (n *mobileNotifier) publish(run *mobileNotifyRun, event mobileNotifyEvent) {
+// (3.6). A dropped push event is reported once after unlocking.
+func (n *mobileNotifier) publish(run *mobileNotifyRun, event mobilePushEvent) {
+	dropped := false
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	for sub := range run.subs {
-		select {
-		case sub.events <- event:
-		default:
+		if sub.events != nil {
+			select {
+			case sub.events <- mobileNotifyEvent{Kind: event.Kind, Session: event.Session}:
+			default:
+			}
 		}
+		if sub.push != nil {
+			select {
+			case sub.push <- event:
+			default:
+				dropped = true
+			}
+		}
+	}
+	n.mu.Unlock()
+	if dropped && n.bridge != nil && n.bridge.output != nil {
+		fmt.Fprint(n.bridge.output, "mobile: the push notification queue is full; one notification was dropped\n")
 	}
 }
 

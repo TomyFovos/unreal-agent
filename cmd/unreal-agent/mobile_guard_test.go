@@ -364,7 +364,7 @@ func TestMobileGuardDeviceFixture(t *testing.T) {
 // T18: the usage line of 6.4 is one text, and a wrong argument count or an
 // unknown first argument fails with it.
 func TestMobileUsageRejectsArguments(t *testing.T) {
-	const want = "usage: unreal-agent mobile [--port <n>] [--tailscale <名前>] | unreal-agent mobile pair [--url <URL>] | unreal-agent mobile devices | unreal-agent mobile revoke <id> | unreal-agent mobile setup [--name <名前>] [--port <n>] | unreal-agent mobile uninstall"
+	const want = "usage: unreal-agent mobile [--port <n>] [--tailscale <名前>] [--apns-key-id <ID> --apns-team-id <ID> --apns-key-file <パス>] | unreal-agent mobile pair [--url <URL>] | unreal-agent mobile devices | unreal-agent mobile revoke <id> | unreal-agent mobile setup [--name <名前>] [--port <n>] | unreal-agent mobile uninstall"
 	t.Setenv("HOME", mobileTestHome(t))
 	mobileTestPairNoTailscale(t)
 	probes := [][]string{

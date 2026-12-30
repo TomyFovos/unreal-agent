@@ -7,7 +7,7 @@
 ## Commands
 
 ```bash
-unreal-mobile [--port <n>] [--tailscale <name>]
+unreal-mobile [--port <n>] [--tailscale <name>] [--apns-key-id <ID> --apns-team-id <ID> --apns-key-file <path>]
 unreal-mobile pair [--url <URL>]
 unreal-mobile devices
 unreal-mobile revoke <id>
@@ -37,6 +37,37 @@ Both Linux and macOS support background registration over Tailscale:
   Joins the tailnet to learn the URL, writes `~/Library/LaunchAgents/unreal-agent-mobile.plist`, loads it via `launchctl`, and prints a 10-minute pairing code. Logs go to `~/Library/Logs/unreal-agent-mobile.log`.
 
 `uninstall` stops and removes the service registration while keeping Tailscale state and paired devices intact.
+
+## Push notifications (APNs)
+
+The bridge can notify the iPhone app through the Apple Push Notification service (APNs) while the app is closed: when a response finishes, an approval is waiting, the agent asks for confirmation (`【要確認】`), or a response fails. A notification carries only the session name, the session ID and a short fixed text for its kind. It never contains the conversation.
+
+You need an APNs `.p8` private key created in your Apple Developer account, its Key ID and your Team ID.
+
+1. Keep the `.p8` file outside your working directories and repositories, readable only by you:
+   ```bash
+   install -d -m 700 ~/.config/unreal-agent-mobile
+   install -m 600 <downloaded .p8> ~/.config/unreal-agent-mobile/apns.p8
+   ```
+2. Create `~/.local/state/unreal-agent-mobile/apns.json` with permissions `0600` (`chmod 600`). Write `keyFile` as an absolute path; `~` is not expanded.
+   ```json
+   {"keyId": "ABCDE12345", "teamId": "TEAM123456", "keyFile": "/Users/you/.config/unreal-agent-mobile/apns.p8"}
+   ```
+3. Restart the bridge. A bridge registered with `setup` reads the same file.
+
+The bridge looks for settings in this order and uses only the first source it finds. It never combines values from different sources.
+
+| Order | Source | Values | If a value is missing or invalid |
+| --- | --- | --- | --- |
+| 1 | Command-line flags | `--apns-key-id`, `--apns-team-id`, `--apns-key-file` | Exits with an error |
+| 2 | Environment variables | `UNREAL_MOBILE_APNS_KEY_ID`, `UNREAL_MOBILE_APNS_TEAM_ID`, `UNREAL_MOBILE_APNS_KEY_FILE` | Prints a warning and runs without push notifications |
+| 3 | `apns.json` | `keyId`, `teamId`, `keyFile` | Prints a warning and runs without push notifications |
+
+- **Without settings:** the bridge works as before. It stores registrations from iPhones but sends nothing. Once you add the settings and restart it, it starts sending to the stored registrations.
+- **After updating from an older bridge:** an iPhone app that was connected to a bridge without push support has stopped sending its registration. Quit the app and open it again once after the update.
+- **Removing a registration:** `revoke <id>` also removes the device's push registration. Registrations that APNs reports as invalid are removed automatically.
+- **More than one bridge:** for one home directory, only the bridge that started first sends notifications. Connect the iPhone to that bridge.
+- **Docker Sandbox:** not covered by default. Sending from a bridge inside a sandbox has not been checked.
 
 ## Using the bridge with a Docker Sandbox
 
